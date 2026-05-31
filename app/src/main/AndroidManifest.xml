@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     package="com.example.varfnik">
 
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-
+    <uses-sdk tools:overrideLibrary="com.yandex.maps.mobile"/>
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -44,6 +45,11 @@
         <activity
             android:name=".ui.warehouse.WarehouseActivity"
             android:exported="false"/>
+
+
+        <meta-data
+            android:name="com.yandex.mapkit.API_KEY"
+            android:value="feeb1000-bf5c-46b1-95b1-abbadc30fcb5"/>
 
     </application>
 
