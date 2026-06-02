@@ -4,7 +4,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="#E8F5E9">
+    android:background="#F5F5F5">
 
     <androidx.appcompat.widget.Toolbar
         android:id="@+id/toolbar"
@@ -13,45 +13,93 @@
         android:background="#2E7D32"
         android:theme="@style/ThemeOverlay.AppCompat.Dark.ActionBar"/>
 
+    <!-- Карточка статистики -->
+    <androidx.cardview.widget.CardView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_margin="12dp"
+        app:cardCornerRadius="12dp"
+        app:cardElevation="4dp"
+        app:cardBackgroundColor="#FFFFFF">
+
+        <TextView
+            android:id="@+id/tvStats"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="16dp"
+            android:textSize="13sp"
+            android:textColor="#333333"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="2dp"/>
+    </androidx.cardview.widget.CardView>
+
+    <!-- Панель фильтрации -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:padding="16dp">
+        android:padding="12dp"
+        android:gravity="center_vertical">
 
         <TextView
-            android:layout_width="0dp"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:text="Фильтр:"
+            android:textSize="14sp"
+            android:textColor="#666666"
+            android:layout_marginEnd="8dp"/>
+
+        <Spinner
+            android:id="@+id/spinnerStatusFilter"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
             android:layout_weight="1"
-            android:text="Мои маршруты"
-            android:textSize="18sp"
-            android:textColor="#1B5E20"
-            android:textStyle="bold"/>
+            />
 
         <Button
             android:id="@+id/btnRefresh"
-            android:layout_width="wrap_content"
+            android:layout_width="40dp"
             android:layout_height="40dp"
-            android:text="Обновить"
-            android:background="#43A047"
-            android:textColor="#FFFFFF"
-            android:textSize="12sp"/>
+            android:text="🔄"
+            android:textSize="18sp"
+            android:layout_marginStart="8dp"/>
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/tvNoRoutes"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:text="У вас нет назначенных маршрутов"
-        android:textColor="#666666"
-        android:textSize="16sp"
-        android:gravity="center"
+    <!-- Прогресс бар -->
+    <ProgressBar
+        android:id="@+id/progressBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
         android:visibility="gone"/>
 
+    <!-- Нет маршрутов -->
+    <LinearLayout
+        android:id="@+id/llNoRoutes"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:gravity="center"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvNoRoutes"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="🚛\nУ вас нет назначенных маршрутов"
+            android:textColor="#666666"
+            android:textSize="18sp"
+            android:gravity="center"
+            android:lineSpacingExtra="8dp"/>
+    </LinearLayout>
+
+    <!-- RecyclerView -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recyclerViewRoutes"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:padding="8dp"/>
+        android:padding="8dp"
+        android:clipToPadding="false"
+        android:visibility="gone"/>
 
 </LinearLayout>

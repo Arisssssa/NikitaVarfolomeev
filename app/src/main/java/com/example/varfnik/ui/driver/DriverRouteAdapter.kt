@@ -6,15 +6,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.TextView
-import android.widget.Toast
 import androidx.cardview.widget.CardView
 import androidx.recyclerview.widget.RecyclerView
 import com.example.varfnik.R
 import com.example.varfnik.data.Route
 
 class DriverRouteAdapter(
-    private val routes: List<Route>,
-    private val onAction: (Route) -> Unit
+    private var routes: List<Route>,
+    private val onAction: (Route, String) -> Unit
 ) : RecyclerView.Adapter<DriverRouteAdapter.RouteViewHolder>() {
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RouteViewHolder {
@@ -29,78 +28,104 @@ class DriverRouteAdapter(
 
     override fun getItemCount() = routes.size
 
+    fun updateRoutes(newRoutes: List<Route>) {
+        routes = newRoutes
+        notifyDataSetChanged()
+    }
+
     class RouteViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        // ID должны соответствовать тем, что в XML
         private val cardView: CardView = itemView.findViewById(R.id.cardView)
         private val tvRouteNumber: TextView = itemView.findViewById(R.id.tvRouteNumber)
-        private val tvAddresses: TextView = itemView.findViewById(R.id.tvAddresses)
+        private val tvStartAddress: TextView = itemView.findViewById(R.id.tvStartAddress)
+        private val tvEndAddress: TextView = itemView.findViewById(R.id.tvEndAddress)
         private val tvDistance: TextView = itemView.findViewById(R.id.tvDistance)
         private val tvDuration: TextView = itemView.findViewById(R.id.tvDuration)
         private val tvCargo: TextView = itemView.findViewById(R.id.tvCargo)
         private val tvReward: TextView = itemView.findViewById(R.id.tvReward)
         private val tvStatus: TextView = itemView.findViewById(R.id.tvStatus)
-        private val btnStartRoute: Button = itemView.findViewById(R.id.btnStartRoute)
-        private val btnRate: Button = itemView.findViewById(R.id.btnRate)
+        private val btnAction: Button = itemView.findViewById(R.id.btnAction)
+        private val btnDetails: Button = itemView.findViewById(R.id.btnDetails)
+        private val statusIndicator: View = itemView.findViewById(R.id.statusIndicator)
 
-        fun bind(route: Route, onAction: (Route) -> Unit) {
-            tvRouteNumber.text = route.routeNumber
-            tvAddresses.text = "${route.startAddress} → ${route.endAddress}"
-            tvDistance.text = "📏 ${String.format("%.2f", route.distanceKm)} км"
-            tvDuration.text = "⏱ ${formatTime(route.durationMinutes)}"
-            tvCargo.text = "⚖️ ${route.cargoWeight} т"
-            tvReward.text = "💰 ${String.format("%.0f", route.rewardAmount)} ₽"
+        fun bind(route: Route, onAction: (Route, String) -> Unit) {
+            // Номер маршрута
+            tvRouteNumber.text = route.routeNumber ?: "R-${route.idRoute}"
 
-            tvStatus.text = when (route.status) {
-                "assigned" -> "👨‍✈️ Назначен"
-                "in_progress" -> "🚚 В пути"
-                "completed" -> "✅ Выполнен"
-                else -> route.status
+            // Адреса
+            tvStartAddress.text = truncateAddress(route.startAddress, 35)
+            tvEndAddress.text = truncateAddress(route.endAddress, 35)
+
+            // Расстояние и время
+            tvDistance.text = formatDistance(route.distanceKm)
+            tvDuration.text = formatTime(route.durationMinutes)
+
+            // Груз и награда
+            tvCargo.text = formatWeight(route.cargoWeight)
+            tvReward.text = formatMoney(route.rewardAmount)
+
+            // Статус и цвет индикатора
+            val (statusText, statusColor) = when (route.status) {
+                "assigned" -> "Assigned" to Color.parseColor("#FF9800")
+                "in_progress" -> "In Progress" to Color.parseColor("#2196F3")
+                "completed" -> "Completed" to Color.parseColor("#4CAF50")
+                "cancelled" -> "Cancelled" to Color.parseColor("#F44336")
+                else -> "Pending" to Color.parseColor("#9E9E9E")
             }
+            tvStatus.text = statusText
+            statusIndicator.setBackgroundColor(statusColor)
 
+            // Настройка кнопок
             when (route.status) {
                 "assigned" -> {
-                    btnStartRoute.visibility = View.VISIBLE
-                    btnStartRoute.text = "НАЧАТЬ МАРШРУТ"
-                    btnRate.visibility = View.GONE
-                    btnStartRoute.setOnClickListener {
-                        onAction(route)
-                    }
+                    btnAction.visibility = View.VISIBLE
+                    btnAction.text = "START"
+                    btnAction.setBackgroundColor(Color.parseColor("#4CAF50"))
+                    btnAction.setOnClickListener { onAction(route, "start") }
                 }
                 "in_progress" -> {
-                    btnStartRoute.visibility = View.VISIBLE
-                    btnStartRoute.text = "ЗАВЕРШИТЬ МАРШРУТ"
-                    btnRate.visibility = View.GONE
-                    btnStartRoute.setOnClickListener {
-                        onAction(route, "complete")
-                    }
-                }
-                "completed" -> {
-                    btnStartRoute.visibility = View.GONE
-                    btnRate.visibility = View.VISIBLE
-                    btnRate.setOnClickListener {
-                        Toast.makeText(itemView.context, "Спасибо за оценку!", Toast.LENGTH_SHORT).show()
-                    }
+                    btnAction.visibility = View.VISIBLE
+                    btnAction.text = "COMPLETE"
+                    btnAction.setBackgroundColor(Color.parseColor("#FF9800"))
+                    btnAction.setOnClickListener { onAction(route, "complete") }
                 }
                 else -> {
-                    btnStartRoute.visibility = View.GONE
-                    btnRate.visibility = View.GONE
+                    btnAction.visibility = View.GONE
                 }
             }
 
-            when (route.status) {
-                "completed" -> cardView.setCardBackgroundColor(Color.parseColor("#E8F5E9"))
-                "in_progress" -> cardView.setCardBackgroundColor(Color.parseColor("#FFF3E0"))
-                else -> cardView.setCardBackgroundColor(Color.WHITE)
-            }
+            btnDetails.setOnClickListener { onAction(route, "details") }
+
+            // Цвет карточки
+            cardView.setCardBackgroundColor(
+                when (route.status) {
+                    "completed" -> Color.parseColor("#E8F5E9")
+                    "in_progress" -> Color.parseColor("#FFF3E0")
+                    else -> Color.WHITE
+                }
+            )
         }
 
-        private fun onAction(route: Route, s: String) {
+        private fun truncateAddress(address: String, maxLength: Int): String {
+            return if (address.length > maxLength) address.take(maxLength) + "..." else address
+        }
 
+        private fun formatDistance(km: Double): String {
+            return String.format("%.1f km", km)
         }
 
         private fun formatTime(minutes: Int): String {
             val hours = minutes / 60
             val mins = minutes % 60
-            return if (hours > 0) "$hours ч $mins мин" else "$mins мин"
+            return if (hours > 0) "$hours h $mins min" else "$mins min"
+        }
+
+        private fun formatWeight(weight: Double): String {
+            return String.format("%.1f t", weight)
+        }
+
+        private fun formatMoney(amount: Double): String {
+            return String.format("%.0f ₽", amount)
         }
     }
 }

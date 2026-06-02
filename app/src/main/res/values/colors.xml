@@ -16,4 +16,10 @@
     <color name="green_bg_light">#E8F5E9</color>
     <color name="white">#FFFFFF</color>
     <color name="black">#000000</color>
+
+    <color name="surface_variant">#F5F5F5</color>
+    <color name="status_assigned">#FF9800</color>
+    <color name="status_in_progress">#2196F3</color>
+    <color name="status_completed">#4CAF50</color>
+    <color name="status_pending">#9E9E9E</color>
 </resources>

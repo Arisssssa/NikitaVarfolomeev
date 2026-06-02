@@ -3,6 +3,7 @@ package com.example.varfnik.ui.logist
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
@@ -11,15 +12,19 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.varfnik.R
 import com.example.varfnik.data.Database
-import com.example.varfnik.data.Route
 import com.example.varfnik.data.RouteCreate
 import com.yandex.mapkit.MapKitFactory
 import com.yandex.mapkit.geometry.Point
 import com.yandex.mapkit.map.CameraPosition
 import com.yandex.mapkit.map.MapObjectCollection
 import com.yandex.mapkit.mapview.MapView
+import com.yandex.runtime.image.ImageProvider
 import kotlinx.coroutines.launch
-import kotlin.random.Random
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.URL
+import org.json.JSONObject
+import kotlin.math.*
 
 class LogistActivity : AppCompatActivity() {
 
@@ -39,19 +44,25 @@ class LogistActivity : AppCompatActivity() {
     private lateinit var spinnerDrivers: Spinner
     private lateinit var btnAssignDriver: Button
     private lateinit var recyclerViewRoutes: RecyclerView
-
-    private lateinit var mapObjects: MapObjectCollection
+    private lateinit var btnFullscreen: ImageButton
+    private lateinit var scrollView: ScrollView
 
     private var startPoint: Point? = null
     private var endPoint: Point? = null
     private var currentDistanceKm: Double = 0.0
     private var currentDurationMinutes: Int = 0
+    private var currentCargoWeight: Double = 0.0
+    private var currentRewardAmount: Double = 0.0
+    private var mapObjects: MapObjectCollection? = null
 
     private val userId by lazy { intent.getIntExtra("user_id", 0) }
     private val userName by lazy { intent.getStringExtra("user_name") ?: "Логист" }
 
     private var driversList = mutableListOf<DriverInfo>()
     private var selectedDriverId: Int? = null
+    private var isFullscreen = false
+    private var originalMapLayoutParams: ViewGroup.LayoutParams? = null
+    private var originalMapParent: ViewGroup? = null
 
     data class DriverInfo(
         val idDriver: Int,
@@ -61,15 +72,11 @@ class LogistActivity : AppCompatActivity() {
         val vehicleCapacity: Double
     )
 
-    companion object {
-        init {
-            MapKitFactory.setApiKey("feeb1000-bf5c-46b1-95b1-abbadc30fcb5")
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Инициализация MapKit
+        MapKitFactory.setApiKey("e1802cd6-331f-4e1b-b434-41da6052a742")
         MapKitFactory.initialize(this)
 
         setContentView(R.layout.activity_logist)
@@ -83,13 +90,9 @@ class LogistActivity : AppCompatActivity() {
         loadDrivers()
         loadCreatedRoutes()
 
-        btnCalculateRoute.setOnClickListener {
-            calculateRoute()
-        }
-
-        btnAssignDriver.setOnClickListener {
-            assignDriverToRoute()
-        }
+        btnCalculateRoute.setOnClickListener { calculateRoute() }
+        btnAssignDriver.setOnClickListener { assignDriverToRoute() }
+        btnFullscreen.setOnClickListener { toggleFullscreen() }
     }
 
     private fun initViews() {
@@ -109,25 +112,22 @@ class LogistActivity : AppCompatActivity() {
         spinnerDrivers = findViewById(R.id.spinnerDrivers)
         btnAssignDriver = findViewById(R.id.btnAssignDriver)
         recyclerViewRoutes = findViewById(R.id.recyclerViewRoutes)
+        btnFullscreen = findViewById(R.id.btnFullscreen)
+        scrollView = findViewById(R.id.scrollView)
+
         recyclerViewRoutes.layoutManager = LinearLayoutManager(this)
     }
 
     private fun setupMap() {
+        mapView.map.move(
+            CameraPosition(
+                Point(55.751244, 37.618423),
+                11.0f,
+                0.0f,
+                0.0f
+            )
+        )
         mapObjects = mapView.map.mapObjects.addCollection()
-        // Центрируем карту на Москву
-        mapView.map.move(CameraPosition(Point(55.751244, 37.618423), 11.0f, 0.0f, 0.0f))
-
-        // Добавляем маркеры для примера
-        addTestMarkers()
-    }
-
-    private fun addTestMarkers() {
-        // Можно добавить тестовые маркеры на карту
-        val startMarker = Point(55.751244, 37.618423) // Тверская
-        val endMarker = Point(55.733440, 37.588290)   // Арбат
-
-        mapObjects.addPlacemark(startMarker)
-        mapObjects.addPlacemark(endMarker)
     }
 
     private fun calculateRoute() {
@@ -144,92 +144,122 @@ class LogistActivity : AppCompatActivity() {
             Toast.makeText(this, "Введите точку назначения", Toast.LENGTH_SHORT).show()
             return
         }
-        if (cargoWeight == null || cargoWeight <= 0) {
+        if (cargoWeight == null || cargoWeight <= 0.0) {
             Toast.makeText(this, "Введите корректный тоннаж", Toast.LENGTH_SHORT).show()
             return
         }
-        if (rewardAmount == null || rewardAmount <= 0) {
+        if (rewardAmount == null || rewardAmount <= 0.0) {
             Toast.makeText(this, "Введите сумму вознаграждения", Toast.LENGTH_SHORT).show()
             return
         }
 
-        // Устанавливаем координаты (в реальном приложении здесь должен быть геокодинг)
-        startPoint = Point(55.751244, 37.618423) // Москва, Тверская
-        endPoint = Point(55.733440, 37.588290)   // Москва, Арбат
+        currentCargoWeight = cargoWeight
+        currentRewardAmount = rewardAmount
+        mapObjects?.clear()
 
-        // РАСЧЕТ МАРШРУТА (имитация, так как routing не работает)
-        // В реальном приложении здесь был бы запрос к API Яндекс Маршрутизации
-        calculateMockRoute(startAddress, endAddress, cargoWeight, rewardAmount)
+        // Геокодирование через HTTP API
+        geocodeAddress(startAddress, true)
+        geocodeAddress(endAddress, false)
     }
 
-    private fun calculateMockRoute(
-        startAddress: String,
-        endAddress: String,
-        cargoWeight: Double,
-        rewardAmount: Double
-    ) {
-        // Имитируем расчет расстояния на основе названий городов
-        currentDistanceKm = when {
-            startAddress.contains("Москва") && endAddress.contains("Москва") ->
-                Random.nextDouble(5.0, 30.0)
-            startAddress.contains("Москва") && endAddress.contains("СПб") ->
-                Random.nextDouble(650.0, 720.0)
-            startAddress.contains("СПб") && endAddress.contains("Москва") ->
-                Random.nextDouble(650.0, 720.0)
-            else -> Random.nextDouble(50.0, 500.0)
+    private fun geocodeAddress(address: String, isStart: Boolean) {
+        lifecycleScope.launch {
+            try {
+                val encodedAddress = java.net.URLEncoder.encode(address, "UTF-8")
+                val url = "https://geocode-maps.yandex.ru/1.x/?apikey=e1802cd6-331f-4e1b-b434-41da6052a742&geocode=$encodedAddress&format=json&results=1"
+
+                val result = withContext(Dispatchers.IO) {
+                    URL(url).readText()
+                }
+
+                val json = JSONObject(result)
+                val geoObject = json.getJSONObject("response")
+                    .getJSONObject("GeoObjectCollection")
+                    .getJSONArray("featureMember")
+                    .getJSONObject(0)
+                    .getJSONObject("GeoObject")
+
+                val posString = geoObject.getJSONObject("Point")
+                    .getString("pos")
+                    .split(" ")
+
+                val lon = posString[0].toDouble()
+                val lat = posString[1].toDouble()
+                val point = Point(lat, lon)
+
+                withContext(Dispatchers.Main) {
+                    if (isStart) {
+                        startPoint = point
+                        addMarker(point, true)
+                        Toast.makeText(this@LogistActivity, "Отправление найдено: $address", Toast.LENGTH_SHORT).show()
+                    } else {
+                        endPoint = point
+                        addMarker(point, false)
+                        Toast.makeText(this@LogistActivity, "Назначение найдено: $address", Toast.LENGTH_SHORT).show()
+                    }
+
+                    if (startPoint != null && endPoint != null) {
+                        calculateDistanceAndShow()
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@LogistActivity, "Не найдено: $address", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
+    }
 
-        // Средняя скорость 60 км/ч
-        currentDurationMinutes = (currentDistanceKm / 60 * 60).toInt()
+    private fun addMarker(point: Point, isStart: Boolean) {
+        val iconRes = if (isStart) {
+            android.R.drawable.ic_menu_mylocation
+        } else {
+            android.R.drawable.ic_menu_compass
+        }
+        mapObjects?.addPlacemark(point, ImageProvider.fromResource(this, iconRes))
+    }
 
-        // Расчет расходов (30 руб/км + 500 руб/тонна)
-        val expensePerKm = currentDistanceKm * 30
-        val expensePerTon = cargoWeight * 500
+    private fun calculateDistanceAndShow() {
+        val start = startPoint!!
+        val end = endPoint!!
+
+        val lat1 = Math.toRadians(start.latitude)
+        val lon1 = Math.toRadians(start.longitude)
+        val lat2 = Math.toRadians(end.latitude)
+        val lon2 = Math.toRadians(end.longitude)
+
+        val dlon = lon2 - lon1
+        val dlat = lat2 - lat1
+        val a = sin(dlat / 2).pow(2.0) + cos(lat1) * cos(lat2) * sin(dlon / 2).pow(2.0)
+        val c = 2 * asin(sqrt(a))
+
+        currentDistanceKm = 6371.0 * c
+        currentDurationMinutes = (currentDistanceKm / 40.0 * 60.0).toInt()
+
+        updateRouteInfo()
+
+        val centerLat = (start.latitude + end.latitude) / 2
+        val centerLon = (start.longitude + end.longitude) / 2
+        mapView.map.move(CameraPosition(Point(centerLat, centerLon), 10.0f, 0.0f, 0.0f))
+
+        Toast.makeText(this, "Расстояние: ${String.format("%.1f", currentDistanceKm)} км", Toast.LENGTH_LONG).show()
+    }
+
+    private fun updateRouteInfo() {
+        val expensePerKm = currentDistanceKm * 30.0
+        val expensePerTon = currentCargoWeight * 500.0
         val totalExpense = expensePerKm + expensePerTon
-        val profit = rewardAmount - totalExpense
+        val profit = currentRewardAmount - totalExpense
 
         tvDistance.text = "📏 Расстояние: ${String.format("%.2f", currentDistanceKm)} км"
         tvDuration.text = "⏱ Время: ${formatTime(currentDurationMinutes)}"
-        tvCargo.text = "⚖️ Тоннаж: $cargoWeight т"
-        tvReward.text = "💰 Сумма: ${String.format("%.0f", rewardAmount)} ₽"
+        tvCargo.text = "⚖️ Тоннаж: ${currentCargoWeight} т"
+        tvReward.text = "💰 Сумма: ${String.format("%.0f", currentRewardAmount)} ₽"
         tvExpense.text = "💸 Расходы: ${String.format("%.0f", totalExpense)} ₽"
         tvProfit.text = "📈 Прибыль: ${String.format("%.0f", profit)} ₽"
 
-        if (profit < 0) {
-            tvProfit.setTextColor(Color.RED)
-        } else {
-            tvProfit.setTextColor(Color.parseColor("#2E7D32"))
-        }
-
-        // Отображаем линию маршрута на карте
-        mapObjects.clear()
-        addTestMarkers()
-
-        // Рисуем прямую линию между точками (вместо реального маршрута)
-        drawStraightLine()
-
+        tvProfit.setTextColor(if (profit < 0) Color.RED else Color.parseColor("#2E7D32"))
         llRouteInfo.visibility = View.VISIBLE
-
-        Toast.makeText(
-            this,
-            "Маршрут рассчитан! Расстояние: ${String.format("%.1f", currentDistanceKm)} км",
-            Toast.LENGTH_LONG
-        ).show()
-    }
-
-    private fun drawStraightLine() {
-        if (startPoint != null && endPoint != null) {
-            // Создаем полилинию (прямую линию) между двумя точками
-            val polyline = mapObjects.addPolyline(
-                com.yandex.mapkit.geometry.Polyline(listOf(startPoint!!, endPoint!!))
-            )
-            polyline.strokeWidth = 8f
-
-            // Приближаем камеру к маршруту
-            val centerLat = (startPoint!!.latitude + endPoint!!.latitude) / 2
-            val centerLon = (startPoint!!.longitude + endPoint!!.longitude) / 2
-            mapView.map.move(CameraPosition(Point(centerLat, centerLon), 12.0f, 0.0f, 0.0f))
-        }
     }
 
     private fun loadDrivers() {
@@ -248,23 +278,15 @@ class LogistActivity : AppCompatActivity() {
                 })
 
                 val driverNames = driversList.map {
-                    "${it.fullName} (${it.vehicleModel} | ${it.vehicleNumber}) | ${it.vehicleCapacity} т"
+                    "${it.fullName} | ${it.vehicleModel} | ${it.vehicleCapacity} т"
                 }
 
                 if (driverNames.isEmpty()) {
-                    val adapter = ArrayAdapter(
-                        this@LogistActivity,
-                        android.R.layout.simple_spinner_item,
-                        listOf("Нет доступных водителей")
-                    )
+                    val adapter = ArrayAdapter(this@LogistActivity, android.R.layout.simple_spinner_item, listOf("Нет водителей"))
                     spinnerDrivers.adapter = adapter
                     btnAssignDriver.isEnabled = false
                 } else {
-                    val adapter = ArrayAdapter(
-                        this@LogistActivity,
-                        android.R.layout.simple_spinner_item,
-                        driverNames
-                    )
+                    val adapter = ArrayAdapter(this@LogistActivity, android.R.layout.simple_spinner_item, driverNames)
                     adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
                     spinnerDrivers.adapter = adapter
 
@@ -274,14 +296,12 @@ class LogistActivity : AppCompatActivity() {
                                 selectedDriverId = driversList[position].idDriver
                             }
                         }
-
                         override fun onNothingSelected(parent: AdapterView<*>) {}
                     }
                     btnAssignDriver.isEnabled = true
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
-                Toast.makeText(this@LogistActivity, "Ошибка загрузки водителей: ${e.message}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@LogistActivity, "Ошибка загрузки водителей", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -292,16 +312,15 @@ class LogistActivity : AppCompatActivity() {
             return
         }
 
-        val startAddress = etStartPoint.text.toString().trim()
-        val endAddress = etEndPoint.text.toString().trim()
-        val cargoWeight = etCargoWeight.text.toString().toDoubleOrNull() ?: 0.0
-        val rewardAmount = etRewardAmount.text.toString().toDoubleOrNull() ?: 0.0
-        val cargoDescription = "Груз: $cargoWeight т, Маршрут: $startAddress → $endAddress"
-
         if (selectedDriverId == null) {
             Toast.makeText(this, "Выберите водителя", Toast.LENGTH_SHORT).show()
             return
         }
+
+        val startAddress = etStartPoint.text.toString().trim()
+        val endAddress = etEndPoint.text.toString().trim()
+        val cargoWeight = etCargoWeight.text.toString().toDoubleOrNull() ?: 0.0
+        val rewardAmount = etRewardAmount.text.toString().toDoubleOrNull() ?: 0.0
 
         lifecycleScope.launch {
             try {
@@ -315,26 +334,21 @@ class LogistActivity : AppCompatActivity() {
                     distanceKm = currentDistanceKm,
                     durationMinutes = currentDurationMinutes,
                     cargoWeight = cargoWeight,
-                    cargoDescription = cargoDescription,
+                    cargoDescription = "Груз: $cargoWeight т",
                     createdBy = userId,
                     rewardAmount = rewardAmount,
-                    assignedDriver = selectedDriverId
+                    assignedDriver = selectedDriverId!!
                 )
 
                 val success = Database.createRouteWithDriver(route)
                 if (success) {
-                    Toast.makeText(
-                        this@LogistActivity,
-                        "Маршрут создан и водитель назначен!",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    Toast.makeText(this@LogistActivity, "Маршрут назначен!", Toast.LENGTH_LONG).show()
                     clearForm()
                     loadCreatedRoutes()
                 } else {
-                    Toast.makeText(this@LogistActivity, "Ошибка создания маршрута", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@LogistActivity, "Ошибка", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
                 Toast.makeText(this@LogistActivity, "Ошибка: ${e.message}", Toast.LENGTH_SHORT).show()
             }
         }
@@ -346,8 +360,7 @@ class LogistActivity : AppCompatActivity() {
                 val routes = Database.getRoutesByLogist(userId)
                 recyclerViewRoutes.adapter = RouteAdapter(routes, isLogistView = true)
             } catch (e: Exception) {
-                e.printStackTrace()
-                Toast.makeText(this@LogistActivity, "Ошибка загрузки маршрутов: ${e.message}", Toast.LENGTH_SHORT).show()
+                // Игнор
             }
         }
     }
@@ -358,10 +371,8 @@ class LogistActivity : AppCompatActivity() {
         etCargoWeight.text.clear()
         etRewardAmount.text.clear()
         llRouteInfo.visibility = View.GONE
-        mapObjects.clear()
-        addTestMarkers()
+        mapObjects?.clear()
         currentDistanceKm = 0.0
-        currentDurationMinutes = 0
         startPoint = null
         endPoint = null
     }
@@ -372,15 +383,44 @@ class LogistActivity : AppCompatActivity() {
         return if (hours > 0) "$hours ч $mins мин" else "$mins мин"
     }
 
-    override fun onStop() {
-        mapView.onStop()
-        MapKitFactory.getInstance().onStop()
-        super.onStop()
+    private fun toggleFullscreen() {
+        val container = mapView.parent as? ViewGroup ?: return
+
+        if (isFullscreen) {
+            (mapView.parent as? ViewGroup)?.removeView(mapView)
+            originalMapParent?.addView(mapView, originalMapLayoutParams)
+            supportActionBar?.show()
+            scrollView.visibility = View.VISIBLE
+            btnFullscreen.setImageResource(android.R.drawable.ic_menu_crop)
+        } else {
+            originalMapParent = container
+            originalMapLayoutParams = mapView.layoutParams
+            (mapView.parent as? ViewGroup)?.removeView(mapView)
+            val rootView = window.decorView.findViewById<ViewGroup>(android.R.id.content)
+            rootView.addView(mapView, ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+            supportActionBar?.hide()
+            scrollView.visibility = View.GONE
+            btnFullscreen.setImageResource(android.R.drawable.ic_menu_revert)
+        }
+        isFullscreen = !isFullscreen
     }
 
     override fun onStart() {
         super.onStart()
         MapKitFactory.getInstance().onStart()
         mapView.onStart()
+    }
+
+    override fun onStop() {
+        mapView.onStop()
+        MapKitFactory.getInstance().onStop()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
     }
 }

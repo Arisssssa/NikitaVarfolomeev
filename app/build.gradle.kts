@@ -76,9 +76,17 @@ dependencies {
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
 
     implementation("com.yandex.android:maps.mobile:4.26.0-full")
-
+   // implementation("com.yandex.android:maps.mobile:4.4.0-lite")
     // Yandex Maps SDK
-    implementation("com.yandex.android:maps.mobile:4.26.0-full")
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+    implementation("org.json:json:20230227")  // для работы с JSON
+
+    // Material Design
+    implementation("com.google.android.material:material:1.11.0")
+// Circle ImageView
+    implementation("de.hdodenhof:circleimageview:3.1.0")
+// CardView
+    implementation("androidx.cardview:cardview:1.0.0")
+
 }
