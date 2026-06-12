@@ -71,6 +71,21 @@ class LogistActivity : AppCompatActivity() {
         supportActionBar?.title = "Логист: $userName"
 
         initViews()
+        val btnManageDrivers = findViewById<Button>(R.id.btnManageDrivers)
+        val btnManageUsers = findViewById<Button>(R.id.btnManageUsers)
+
+        btnManageDrivers.setOnClickListener {
+            startActivity(Intent(this, DriversManageActivity::class.java))
+        }
+
+        btnManageUsers.setOnClickListener {
+            startActivity(Intent(this, UsersManageActivity::class.java))
+        }
+
+        val btnManageInvoices = findViewById<Button>(R.id.btnManageInvoices)
+        btnManageInvoices.setOnClickListener {
+            startActivity(Intent(this, InvoicesManageActivity::class.java))
+        }
         setupAutocomplete()
 
         lifecycleScope.launch {

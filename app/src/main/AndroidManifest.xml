@@ -53,6 +53,18 @@
             android:name=".ui.warehouse.WarehouseActivity"
             android:exported="false"/>
 
+        <activity
+            android:name=".ui.logist.DriversManageActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.logist.UsersManageActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.logist.InvoicesManageActivity"
+            android:exported="false" />
+
 
         <meta-data
             android:name="com.yandex.mapkit.API_KEY"

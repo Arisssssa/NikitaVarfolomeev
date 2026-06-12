@@ -101,7 +101,7 @@ object Database {
             preparedStatement?.close()
             connection?.close()
         }
-        return@withContext 1 // Возвращаем 1 как default
+        return@withContext 1
     }
 
     suspend fun getDriverIdByUserId(userId: Int): Int = withContext(Dispatchers.IO) {
@@ -409,21 +409,32 @@ object Database {
     suspend fun createRoute(route: RouteCreate): Boolean = withContext(Dispatchers.IO) {
         var connection: Connection? = null
         var preparedStatement: PreparedStatement? = null
-        var countStmt: PreparedStatement? = null
 
         try {
             connection = getConnection()
 
-            // Получаем следующий номер маршрута
-            val countSql = "SELECT COUNT(*) FROM routes"
-            countStmt = connection.prepareStatement(countSql)
-            val countRs = countStmt.executeQuery()
-            val nextNum = if (countRs.next()) countRs.getInt(1) + 1 else 1
-            countRs.close()
-            countStmt.close()
-
+            // Получаем максимальный номер маршрута для сегодняшней даты
             val dateFormat = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
-            val routeNumber = "R-${dateFormat.format(Date())}-${String.format("%04d", nextNum)}"
+            val today = dateFormat.format(Date())
+
+            val getMaxSql = """
+                SELECT MAX(CAST(SUBSTRING(route_number, 13, 4) AS UNSIGNED)) as max_num
+                FROM routes 
+                WHERE route_number LIKE 'R-${today}-%'
+            """
+            val getMaxStmt = connection.prepareStatement(getMaxSql)
+            val maxRs = getMaxStmt.executeQuery()
+            var nextNum = 1
+            if (maxRs.next()) {
+                val maxNum = maxRs.getInt("max_num")
+                if (maxNum > 0) {
+                    nextNum = maxNum + 1
+                }
+            }
+            maxRs.close()
+            getMaxStmt.close()
+
+            val routeNumber = "R-${today}-${String.format("%04d", nextNum)}"
 
             val sql = """
                 INSERT INTO routes (
@@ -454,14 +465,12 @@ object Database {
 
             val result = preparedStatement.executeUpdate()
 
-            Log.d("DATABASE", "Маршрут сохранен! ID: $routeNumber, created_by: ${route.createdBy}, result: $result")
-
+            Log.d("DATABASE", "Маршрут сохранен! Номер: $routeNumber")
             return@withContext result > 0
         } catch (e: Exception) {
             e.printStackTrace()
             Log.e("DATABASE", "Ошибка сохранения: ${e.message}")
         } finally {
-            countStmt?.close()
             preparedStatement?.close()
             connection?.close()
         }
@@ -471,21 +480,32 @@ object Database {
     suspend fun createRouteWithDriver(route: RouteCreate): Boolean = withContext(Dispatchers.IO) {
         var connection: Connection? = null
         var preparedStatement: PreparedStatement? = null
-        var countStmt: PreparedStatement? = null
 
         try {
             connection = getConnection()
             connection.autoCommit = false
 
-            val countSql = "SELECT COUNT(*) FROM routes"
-            countStmt = connection.prepareStatement(countSql)
-            val countRs = countStmt.executeQuery()
-            val nextNum = if (countRs.next()) countRs.getInt(1) + 1 else 1
-            countRs.close()
-            countStmt.close()
-
             val dateFormat = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
-            val routeNumber = "R-${dateFormat.format(Date())}-${String.format("%04d", nextNum)}"
+            val today = dateFormat.format(Date())
+
+            val getMaxSql = """
+                SELECT MAX(CAST(SUBSTRING(route_number, 13, 4) AS UNSIGNED)) as max_num
+                FROM routes 
+                WHERE route_number LIKE 'R-${today}-%'
+            """
+            val getMaxStmt = connection.prepareStatement(getMaxSql)
+            val maxRs = getMaxStmt.executeQuery()
+            var nextNum = 1
+            if (maxRs.next()) {
+                val maxNum = maxRs.getInt("max_num")
+                if (maxNum > 0) {
+                    nextNum = maxNum + 1
+                }
+            }
+            maxRs.close()
+            getMaxStmt.close()
+
+            val routeNumber = "R-${today}-${String.format("%04d", nextNum)}"
 
             val sql = """
                 INSERT INTO routes (
@@ -530,7 +550,6 @@ object Database {
             e.printStackTrace()
             connection?.rollback()
         } finally {
-            countStmt?.close()
             preparedStatement?.close()
             connection?.close()
         }
@@ -649,9 +668,6 @@ object Database {
         return@withContext false
     }
 
-
-
-
     suspend fun assignDriverToRoute(routeId: Int, driverId: Int): Boolean = withContext(Dispatchers.IO) {
         var connection: Connection? = null
         var preparedStatement: PreparedStatement? = null
@@ -661,10 +677,10 @@ object Database {
             connection.autoCommit = false
 
             val sql = """
-            UPDATE routes 
-            SET assigned_driver = ?, status = 'assigned' 
-            WHERE id_route = ?
-        """
+                UPDATE routes 
+                SET assigned_driver = ?, status = 'assigned' 
+                WHERE id_route = ?
+            """
             preparedStatement = connection.prepareStatement(sql)
             preparedStatement.setInt(1, driverId)
             preparedStatement.setInt(2, routeId)
@@ -701,6 +717,664 @@ object Database {
             return@withContext result > 0
         } catch (e: Exception) {
             e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
+    // ==================== УПРАВЛЕНИЕ ====================
+
+    suspend fun getAllDrivers(): List<DriverFullInfo> = withContext(Dispatchers.IO) {
+        val drivers = mutableListOf<DriverFullInfo>()
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = """
+                SELECT 
+                    d.id_driver,
+                    d.id_user,
+                    u.last_name,
+                    u.first_name,
+                    u.middle_name,
+                    d.vehicle_model,
+                    d.vehicle_number,
+                    d.vehicle_capacity,
+                    d.current_status,
+                    d.rating,
+                    d.total_trips,
+                    d.completed_trips
+                FROM drivers d
+                JOIN users u ON d.id_user = u.id_user
+                ORDER BY u.last_name
+            """
+            preparedStatement = connection.prepareStatement(sql)
+            val resultSet = preparedStatement.executeQuery()
+
+            while (resultSet.next()) {
+                drivers.add(DriverFullInfo(
+                    idDriver = resultSet.getInt("id_driver"),
+                    idUser = resultSet.getInt("id_user"),
+                    lastName = resultSet.getString("last_name"),
+                    firstName = resultSet.getString("first_name"),
+                    middleName = resultSet.getString("middle_name"),
+                    vehicleModel = resultSet.getString("vehicle_model") ?: "",
+                    vehicleNumber = resultSet.getString("vehicle_number") ?: "",
+                    vehicleCapacity = resultSet.getDouble("vehicle_capacity"),
+                    currentStatus = resultSet.getString("current_status"),
+                    rating = resultSet.getDouble("rating"),
+                    totalTrips = resultSet.getInt("total_trips"),
+                    completedTrips = resultSet.getInt("completed_trips")
+                ))
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext drivers
+    }
+
+    suspend fun getAllUsers(): List<UserFullInfo> = withContext(Dispatchers.IO) {
+        val users = mutableListOf<UserFullInfo>()
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = """
+                SELECT 
+                    u.id_user,
+                    a.login,
+                    r.role_name as role,
+                    u.last_name,
+                    u.first_name,
+                    u.middle_name,
+                    u.phone,
+                    u.email,
+                    u.birth_date
+                FROM users u
+                JOIN auth a ON u.id_auth = a.id_auth
+                JOIN roles r ON a.id_role = r.id_role
+                ORDER BY u.last_name
+            """
+            preparedStatement = connection.prepareStatement(sql)
+            val resultSet = preparedStatement.executeQuery()
+
+            while (resultSet.next()) {
+                users.add(UserFullInfo(
+                    idUser = resultSet.getInt("id_user"),
+                    login = resultSet.getString("login"),
+                    role = resultSet.getString("role"),
+                    lastName = resultSet.getString("last_name"),
+                    firstName = resultSet.getString("first_name"),
+                    middleName = resultSet.getString("middle_name"),
+                    phone = resultSet.getString("phone"),
+                    email = resultSet.getString("email"),
+                    birthDate = resultSet.getString("birth_date")
+                ))
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext users
+    }
+
+    suspend fun getAllInvoices(): List<InvoiceFullInfo> = withContext(Dispatchers.IO) {
+        val invoices = mutableListOf<InvoiceFullInfo>()
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = """
+                SELECT 
+                    i.id_invoice,
+                    i.invoice_number,
+                    i.id_route,
+                    r.route_number,
+                    r.start_address,
+                    r.end_address,
+                    r.cargo_weight,
+                    r.reward_amount,
+                    i.cargo_loaded,
+                    i.loaded_by,
+                    i.loaded_at,
+                    i.notes,
+                    u.last_name,
+                    u.first_name,
+                    u.middle_name
+                FROM invoices i
+                JOIN routes r ON i.id_route = r.id_route
+                LEFT JOIN warehouse_workers w ON i.loaded_by = w.id_worker
+                LEFT JOIN users u ON w.id_user = u.id_user
+                ORDER BY i.created_at DESC
+            """
+            preparedStatement = connection.prepareStatement(sql)
+            val resultSet = preparedStatement.executeQuery()
+
+            while (resultSet.next()) {
+                val loadedByName = if (resultSet.getString("last_name") != null) {
+                    buildString {
+                        append(resultSet.getString("last_name"))
+                        append(" ")
+                        append(resultSet.getString("first_name"))
+                        resultSet.getString("middle_name")?.let {
+                            append(" ")
+                            append(it)
+                        }
+                    }
+                } else null
+
+                invoices.add(InvoiceFullInfo(
+                    idInvoice = resultSet.getInt("id_invoice"),
+                    invoiceNumber = resultSet.getString("invoice_number"),
+                    routeId = resultSet.getInt("id_route"),
+                    routeNumber = resultSet.getString("route_number") ?: "R-${resultSet.getInt("id_route")}",
+                    startAddress = resultSet.getString("start_address"),
+                    endAddress = resultSet.getString("end_address"),
+                    cargoWeight = resultSet.getDouble("cargo_weight"),
+                    rewardAmount = resultSet.getDouble("reward_amount"),
+                    cargoLoaded = resultSet.getBoolean("cargo_loaded"),
+                    loadedBy = if (resultSet.getInt("loaded_by") == 0) null else resultSet.getInt("loaded_by"),
+                    loadedByName = loadedByName,
+                    loadedAt = resultSet.getString("loaded_at"),
+                    notes = resultSet.getString("notes")
+                ))
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext invoices
+    }
+
+    suspend fun createInvoice(invoiceNumber: String, routeId: Int, cargoLoaded: Boolean, notes: String): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = """
+            INSERT INTO invoices (invoice_number, id_route, cargo_loaded, notes, created_at) 
+            VALUES (?, ?, ?, ?, NOW())
+        """
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setString(1, invoiceNumber)
+            preparedStatement.setInt(2, routeId)
+            preparedStatement.setBoolean(3, cargoLoaded)
+            preparedStatement.setString(4, notes)
+
+            val result = preparedStatement.executeUpdate()
+            return@withContext result > 0
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
+    suspend fun deleteInvoice(invoiceId: Int): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = "DELETE FROM invoices WHERE id_invoice = ?"
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setInt(1, invoiceId)
+            val result = preparedStatement.executeUpdate()
+            return@withContext result > 0
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
+
+    // Получить пользователей, у которых нет роли DRIVER
+    suspend fun getAvailableUsersForDriver(): List<UserFullInfo> = withContext(Dispatchers.IO) {
+        val users = mutableListOf<UserFullInfo>()
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = """
+            SELECT 
+                u.id_user,
+                a.login,
+                r.role_name as role,
+                u.last_name,
+                u.first_name,
+                u.middle_name,
+                u.phone,
+                u.email,
+                u.birth_date
+            FROM users u
+            JOIN auth a ON u.id_auth = a.id_auth
+            JOIN roles r ON a.id_role = r.id_role
+            WHERE r.role_name != 'DRIVER'
+            AND u.id_user NOT IN (SELECT id_user FROM drivers)
+            ORDER BY u.last_name
+        """
+            preparedStatement = connection.prepareStatement(sql)
+            val resultSet = preparedStatement.executeQuery()
+
+            while (resultSet.next()) {
+                users.add(UserFullInfo(
+                    idUser = resultSet.getInt("id_user"),
+                    login = resultSet.getString("login"),
+                    role = resultSet.getString("role"),
+                    lastName = resultSet.getString("last_name"),
+                    firstName = resultSet.getString("first_name"),
+                    middleName = resultSet.getString("middle_name"),
+                    phone = resultSet.getString("phone"),
+                    email = resultSet.getString("email"),
+                    birthDate = resultSet.getString("birth_date")
+                ))
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext users
+    }
+
+    // Добавить водителя к существующему пользователю
+    suspend fun addDriverToUser(
+        userId: Int,
+        vehicleModel: String,
+        vehicleNumber: String,
+        vehicleCapacity: Double,
+        status: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = """
+            INSERT INTO drivers (id_user, vehicle_model, vehicle_number, vehicle_capacity, current_status, rating, total_trips, completed_trips) 
+            VALUES (?, ?, ?, ?, ?, 5.00, 0, 0)
+        """
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setInt(1, userId)
+            preparedStatement.setString(2, vehicleModel)
+            preparedStatement.setString(3, vehicleNumber)
+            preparedStatement.setDouble(4, vehicleCapacity)
+            preparedStatement.setString(5, status)
+
+            val result = preparedStatement.executeUpdate()
+            return@withContext result > 0
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
+    // Обновить данные водителя (без изменения пользователя)
+    suspend fun updateDriverInfo(
+        driverId: Int,
+        vehicleModel: String,
+        vehicleNumber: String,
+        vehicleCapacity: Double,
+        status: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = """
+            UPDATE drivers 
+            SET vehicle_model = ?, vehicle_number = ?, vehicle_capacity = ?, current_status = ?
+            WHERE id_driver = ?
+        """
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setString(1, vehicleModel)
+            preparedStatement.setString(2, vehicleNumber)
+            preparedStatement.setDouble(3, vehicleCapacity)
+            preparedStatement.setString(4, status)
+            preparedStatement.setInt(5, driverId)
+
+            val result = preparedStatement.executeUpdate()
+            return@withContext result > 0
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
+
+    suspend fun deleteDriver(driverId: Int): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = "DELETE FROM drivers WHERE id_driver = ?"
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setInt(1, driverId)
+            val result = preparedStatement.executeUpdate()
+            return@withContext result > 0
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
+
+    // Добавить пользователя
+    suspend fun addUser(
+        login: String,
+        password: String,
+        lastName: String,
+        firstName: String,
+        middleName: String?,
+        phone: String,
+        email: String,
+        roleId: Int,
+        roleName: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var authStmt: PreparedStatement? = null
+        var userStmt: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            connection.autoCommit = false
+
+            val authSql = "INSERT INTO auth (login, password, id_role, is_active, created_at) VALUES (?, ?, ?, 1, NOW())"
+            authStmt = connection.prepareStatement(authSql, PreparedStatement.RETURN_GENERATED_KEYS)
+            authStmt.setString(1, login)
+            authStmt.setString(2, password)
+            authStmt.setInt(3, roleId)
+            authStmt.executeUpdate()
+
+            val generatedKeys = authStmt.generatedKeys
+            var idAuth = 0
+            if (generatedKeys.next()) {
+                idAuth = generatedKeys.getInt(1)
+            }
+            authStmt.close()
+
+            if (idAuth == 0) {
+                connection.rollback()
+                return@withContext false
+            }
+
+            val userSql = "INSERT INTO users (id_auth, last_name, first_name, middle_name, phone, email, birth_date) VALUES (?, ?, ?, ?, ?, ?, NULL)"
+            userStmt = connection.prepareStatement(userSql)
+            userStmt.setInt(1, idAuth)
+            userStmt.setString(2, lastName)
+            userStmt.setString(3, firstName)
+            userStmt.setString(4, middleName)
+            userStmt.setString(5, phone)
+            userStmt.setString(6, email)
+            userStmt.executeUpdate()
+            userStmt.close()
+
+            connection.commit()
+            return@withContext true
+        } catch (e: Exception) {
+            e.printStackTrace()
+            connection?.rollback()
+        } finally {
+            authStmt?.close()
+            userStmt?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
+    // Обновить пользователя
+    suspend fun updateUser(
+        userId: Int,
+        newPassword: String,
+        lastName: String,
+        firstName: String,
+        middleName: String?,
+        phone: String,
+        email: String,
+        roleName: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+
+            val roleId = when (roleName) {
+                "LOGIST" -> 1
+                "DRIVER" -> 2
+                "WAREHOUSE_WORKER" -> 3
+                else -> 2
+            }
+
+            if (newPassword.isNotEmpty()) {
+                val sql = """
+                UPDATE users u
+                JOIN auth a ON u.id_auth = a.id_auth
+                SET u.last_name = ?, u.first_name = ?, u.middle_name = ?, u.phone = ?, u.email = ?,
+                    a.password = ?, a.id_role = ?
+                WHERE u.id_user = ?
+            """
+                preparedStatement = connection.prepareStatement(sql)
+                preparedStatement.setString(1, lastName)
+                preparedStatement.setString(2, firstName)
+                preparedStatement.setString(3, middleName)
+                preparedStatement.setString(4, phone)
+                preparedStatement.setString(5, email)
+                preparedStatement.setString(6, newPassword)
+                preparedStatement.setInt(7, roleId)
+                preparedStatement.setInt(8, userId)
+            } else {
+                val sql = """
+                UPDATE users u
+                JOIN auth a ON u.id_auth = a.id_auth
+                SET u.last_name = ?, u.first_name = ?, u.middle_name = ?, u.phone = ?, u.email = ?,
+                    a.id_role = ?
+                WHERE u.id_user = ?
+            """
+                preparedStatement = connection.prepareStatement(sql)
+                preparedStatement.setString(1, lastName)
+                preparedStatement.setString(2, firstName)
+                preparedStatement.setString(3, middleName)
+                preparedStatement.setString(4, phone)
+                preparedStatement.setString(5, email)
+                preparedStatement.setInt(6, roleId)
+                preparedStatement.setInt(7, userId)
+            }
+
+            val result = preparedStatement.executeUpdate()
+            return@withContext result > 0
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
+    // Удалить пользователя
+    suspend fun deleteUser(userId: Int): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = "DELETE FROM users WHERE id_user = ?"
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setInt(1, userId)
+            val result = preparedStatement.executeUpdate()
+            return@withContext result > 0
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
+    // Получить ID кладовщика по ID пользователя
+    suspend fun getWorkerIdByUserId(userId: Int): Int = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = "SELECT id_worker FROM warehouse_workers WHERE id_user = ?"
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setInt(1, userId)
+            val resultSet = preparedStatement.executeQuery()
+
+            if (resultSet.next()) {
+                return@withContext resultSet.getInt("id_worker")
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext 0
+    }
+
+    // Получить все накладные с информацией о статусе маршрута
+    suspend fun getAllInvoicesWithStatus(): List<InvoiceFullInfo> = withContext(Dispatchers.IO) {
+        val invoices = mutableListOf<InvoiceFullInfo>()
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = """
+            SELECT 
+                i.id_invoice,
+                i.invoice_number,
+                i.id_route,
+                r.route_number,
+                r.start_address,
+                r.end_address,
+                r.cargo_weight,
+                r.reward_amount,
+                r.status as route_status,
+                i.cargo_loaded,
+                i.loaded_by,
+                i.loaded_at,
+                i.notes,
+                u.last_name,
+                u.first_name,
+                u.middle_name
+            FROM invoices i
+            JOIN routes r ON i.id_route = r.id_route
+            LEFT JOIN warehouse_workers w ON i.loaded_by = w.id_worker
+            LEFT JOIN users u ON w.id_user = u.id_user
+            ORDER BY 
+                CASE 
+                    WHEN i.cargo_loaded = 0 AND r.status != 'in_progress' AND r.status != 'completed' THEN 1
+                    WHEN i.cargo_loaded = 1 AND r.status != 'in_progress' AND r.status != 'completed' THEN 2
+                    WHEN r.status = 'in_progress' THEN 3
+                    WHEN r.status = 'completed' THEN 4
+                    ELSE 5
+                END,
+                i.created_at DESC
+        """
+            preparedStatement = connection.prepareStatement(sql)
+            val resultSet = preparedStatement.executeQuery()
+
+            while (resultSet.next()) {
+                val loadedByName = if (resultSet.getString("last_name") != null) {
+                    buildString {
+                        append(resultSet.getString("last_name"))
+                        append(" ")
+                        append(resultSet.getString("first_name"))
+                        resultSet.getString("middle_name")?.let {
+                            append(" ")
+                            append(it)
+                        }
+                    }
+                } else null
+
+                invoices.add(InvoiceFullInfo(
+                    idInvoice = resultSet.getInt("id_invoice"),
+                    invoiceNumber = resultSet.getString("invoice_number"),
+                    routeId = resultSet.getInt("id_route"),
+                    routeNumber = resultSet.getString("route_number") ?: "R-${resultSet.getInt("id_route")}",
+                    startAddress = resultSet.getString("start_address"),
+                    endAddress = resultSet.getString("end_address"),
+                    cargoWeight = resultSet.getDouble("cargo_weight"),
+                    rewardAmount = resultSet.getDouble("reward_amount"),
+                    status = resultSet.getString("route_status"),
+                    cargoLoaded = resultSet.getBoolean("cargo_loaded"),
+                    loadedBy = if (resultSet.getInt("loaded_by") == 0) null else resultSet.getInt("loaded_by"),
+                    loadedByName = loadedByName,
+                    loadedAt = resultSet.getString("loaded_at"),
+                    notes = resultSet.getString("notes")
+                ))
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext invoices
+    }
+
+    // Обновить статус загрузки накладной
+    suspend fun updateInvoiceCargoLoaded(invoiceId: Int, workerId: Int, notes: String): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            connection.autoCommit = false
+
+            val sql = """
+            UPDATE invoices 
+            SET cargo_loaded = 1, loaded_by = ?, loaded_at = NOW(), notes = CONCAT(IFNULL(notes, ''), '\n', ?)
+            WHERE id_invoice = ?
+        """
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setInt(1, workerId)
+            preparedStatement.setString(2, "[${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())}] $notes")
+            preparedStatement.setInt(3, invoiceId)
+
+            val result = preparedStatement.executeUpdate()
+            connection.commit()
+            return@withContext result > 0
+        } catch (e: Exception) {
+            e.printStackTrace()
+            connection?.rollback()
         } finally {
             preparedStatement?.close()
             connection?.close()
@@ -765,3 +1439,45 @@ data class Route(
     val vehicleNumber: String = ""
 )
 
+data class DriverFullInfo(
+    val idDriver: Int,
+    val idUser: Int,
+    val lastName: String,
+    val firstName: String,
+    val middleName: String?,
+    val vehicleModel: String,
+    val vehicleNumber: String,
+    val vehicleCapacity: Double,
+    val currentStatus: String,
+    val rating: Double,
+    val totalTrips: Int,
+    val completedTrips: Int
+)
+
+data class UserFullInfo(
+    val idUser: Int,
+    val login: String,
+    val role: String,
+    val lastName: String,
+    val firstName: String,
+    val middleName: String?,
+    val phone: String?,
+    val email: String,
+    val birthDate: String?
+)
+data class InvoiceFullInfo(
+    val idInvoice: Int,
+    val invoiceNumber: String,
+    val routeId: Int,
+    val routeNumber: String,
+    val startAddress: String,
+    val endAddress: String,
+    val cargoWeight: Double,
+    val rewardAmount: Double,
+    val status: String = "pending",
+    val cargoLoaded: Boolean,
+    val loadedBy: Int?,
+    val loadedByName: String?,
+    val loadedAt: String?,
+    val notes: String?
+)
