@@ -44,6 +44,7 @@
             android:name=".ui.logist.LogistActivity"
             android:exported="false"/>
 
+
         <activity
             android:name=".ui.driver.DriverActivity"
             android:exported="false"/>

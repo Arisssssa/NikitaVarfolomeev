@@ -4,20 +4,17 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
-import android.text.Editable
-import android.text.TextWatcher
-import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
+import androidx.cardview.widget.CardView
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
 import com.example.varfnik.R
 import com.example.varfnik.data.Database
+import com.example.varfnik.data.DriverInfo
 import com.example.varfnik.data.RouteCreate
 import kotlinx.coroutines.launch
 import kotlin.math.*
@@ -38,12 +35,8 @@ class LogistActivity : AppCompatActivity() {
     private lateinit var tvReward: TextView
     private lateinit var tvExpense: TextView
     private lateinit var tvProfit: TextView
-    private lateinit var spinnerDrivers: Spinner
-    private lateinit var btnAssignDriver: Button
-    private lateinit var recyclerViewRoutes: RecyclerView
     private lateinit var progressBar: ProgressBar
     private lateinit var routesContainer: LinearLayout
-    private lateinit var scrollView: ScrollView
 
     private var startPoint: Pair<Double, Double>? = null
     private var endPoint: Pair<Double, Double>? = null
@@ -53,40 +46,17 @@ class LogistActivity : AppCompatActivity() {
     private var currentRewardAmount: Double = 0.0
     private var currentStartAddress: String = ""
     private var currentEndAddress: String = ""
+    private var routeCalculated = false
     private var routeSaved = false
 
+    private var logistId: Int = 0
     private val userId by lazy { intent.getIntExtra("user_id", 0) }
     private val userName by lazy { intent.getStringExtra("user_name") ?: "Логист" }
 
     private var driversList = mutableListOf<DriverInfo>()
-    private var selectedDriverId: Int? = null
 
     private lateinit var startPlacesAdapter: PlacesAdapter
     private lateinit var endPlacesAdapter: PlacesAdapter
-
-    data class DriverInfo(
-        val idDriver: Int,
-        val fullName: String,
-        val vehicleModel: String,
-        val vehicleNumber: String,
-        val vehicleCapacity: Double
-    )
-
-    data class RouteData(
-        val id: Int,
-        val name: String,
-        val startLat: Double,
-        val startLng: Double,
-        val endLat: Double,
-        val endLng: Double,
-        val startAddress: String,
-        val endAddress: String,
-        val distanceKm: Double,
-        val cargoWeight: Double,
-        val rewardAmount: Double,
-        val createdBy: String,
-        val createdAt: String?
-    )
 
     companion object {
         private const val TAG = "LogistActivity"
@@ -102,19 +72,32 @@ class LogistActivity : AppCompatActivity() {
 
         initViews()
         setupAutocomplete()
-        loadDrivers()
-        loadCreatedRoutes()
+
+        lifecycleScope.launch {
+            try {
+                logistId = Database.getLogistIdByUserId(userId)
+                if (logistId == 0) {
+                    Toast.makeText(this@LogistActivity, "Ошибка: профиль логиста не найден", Toast.LENGTH_LONG).show()
+                } else {
+                    loadDrivers()
+                    loadCreatedRoutes()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(this@LogistActivity, "Ошибка загрузки: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         btnCalculateRoute.setOnClickListener { calculateRoute() }
         btnBuildRoute.setOnClickListener { buildRouteInMaps() }
         btnSaveRoute.setOnClickListener {
-            if (!routeSaved && startPoint != null && endPoint != null) {
-                showSaveDialog()
-            } else {
-                Toast.makeText(this, "Сначала рассчитайте маршрут", Toast.LENGTH_SHORT).show()
+            if (!routeSaved && routeCalculated) {
+                saveRouteToDatabase()
+            } else if (!routeCalculated) {
+                Toast.makeText(this, "Сначала рассчитайте маршрут!", Toast.LENGTH_SHORT).show()
+            } else if (routeSaved) {
+                Toast.makeText(this, "Маршрут уже сохранен!", Toast.LENGTH_SHORT).show()
             }
         }
-        btnAssignDriver.setOnClickListener { assignDriverToRoute() }
     }
 
     private fun initViews() {
@@ -132,19 +115,8 @@ class LogistActivity : AppCompatActivity() {
         tvReward = findViewById(R.id.tvReward)
         tvExpense = findViewById(R.id.tvExpense)
         tvProfit = findViewById(R.id.tvProfit)
-        spinnerDrivers = findViewById(R.id.spinnerDrivers)
-        btnAssignDriver = findViewById(R.id.btnAssignDriver)
-
-        // Используем routesContainer вместо recyclerViewRoutes
         routesContainer = findViewById(R.id.routesContainer)
-        scrollView = findViewById(R.id.scrollView)
         progressBar = findViewById(R.id.progressBar)
-
-        // recyclerViewRoutes не используется, убираем его инициализацию
-        // Если нужно использовать RecyclerView, добавьте его в XML
-
-        btnBuildRoute.visibility = View.VISIBLE
-        btnSaveRoute.visibility = View.VISIBLE
     }
 
     private fun setupAutocomplete() {
@@ -157,11 +129,6 @@ class LogistActivity : AppCompatActivity() {
         etStartPoint.threshold = 1
         etEndPoint.threshold = 1
 
-        etStartPoint.dropDownHeight = 400
-        etEndPoint.dropDownHeight = 400
-        etStartPoint.dropDownWidth = ViewGroup.LayoutParams.MATCH_PARENT
-        etEndPoint.dropDownWidth = ViewGroup.LayoutParams.MATCH_PARENT
-
         etStartPoint.setOnItemClickListener { _, _, position, _ ->
             val address = startPlacesAdapter.getItem(position)
             if (!address.isNullOrEmpty()) {
@@ -170,7 +137,11 @@ class LogistActivity : AppCompatActivity() {
                     startPoint = coords
                     currentStartAddress = address
                     Toast.makeText(this, "Выбрано: $address", Toast.LENGTH_SHORT).show()
-                    Log.d(TAG, "Выбрана точка старта: $address, координаты: ${coords.first}, ${coords.second}")
+                    routeCalculated = false
+                    routeSaved = false
+                    llRouteInfo.visibility = View.GONE
+                    btnSaveRoute.text = "Сохранить маршрут"
+                    btnSaveRoute.isEnabled = true
                 }
             }
         }
@@ -183,7 +154,11 @@ class LogistActivity : AppCompatActivity() {
                     endPoint = coords
                     currentEndAddress = address
                     Toast.makeText(this, "Выбрано: $address", Toast.LENGTH_SHORT).show()
-                    Log.d(TAG, "Выбрана точка конца: $address, координаты: ${coords.first}, ${coords.second}")
+                    routeCalculated = false
+                    routeSaved = false
+                    llRouteInfo.visibility = View.GONE
+                    btnSaveRoute.text = "Сохранить маршрут"
+                    btnSaveRoute.isEnabled = true
                 }
             }
         }
@@ -212,8 +187,12 @@ class LogistActivity : AppCompatActivity() {
             return
         }
 
-        if (startPoint == null || endPoint == null) {
-            Toast.makeText(this, "Выберите адреса из выпадающего списка", Toast.LENGTH_SHORT).show()
+        if (startPoint == null) {
+            Toast.makeText(this, "Выберите точку отправления из выпадающего списка", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (endPoint == null) {
+            Toast.makeText(this, "Выберите точку назначения из выпадающего списка", Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -242,29 +221,30 @@ class LogistActivity : AppCompatActivity() {
         val c = 2 * asin(sqrt(a))
 
         currentDistanceKm = 6371.0 * c
-        val avgSpeed = 50.0
-        currentDurationMinutes = ((currentDistanceKm / avgSpeed) * 60 * 1.15).toInt()
+        val avgSpeed = 60.0
+        currentDurationMinutes = ((currentDistanceKm / avgSpeed) * 60).toInt()
 
         updateRouteInfo()
+        routeCalculated = true
         routeSaved = false
         btnSaveRoute.isEnabled = true
-        btnSaveRoute.text = "💾 Сохранить маршрут"
+        btnSaveRoute.text = "Сохранить маршрут"
 
-        Toast.makeText(this, "Расстояние: ${String.format("%.1f", currentDistanceKm)} км\nВремя: ${formatTime(currentDurationMinutes)}", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Маршрут рассчитан!\nРасстояние: ${String.format("%.1f", currentDistanceKm)} км\nВремя: ${formatTime(currentDurationMinutes)}", Toast.LENGTH_LONG).show()
     }
 
     private fun updateRouteInfo() {
-        val expensePerKm = currentDistanceKm * 30.0
-        val expensePerTon = currentCargoWeight * 500.0
+        val expensePerKm = currentDistanceKm * 35.0
+        val expensePerTon = currentCargoWeight * 600.0
         val totalExpense = expensePerKm + expensePerTon
         val profit = currentRewardAmount - totalExpense
 
         tvDistance.text = "Расстояние: ${String.format("%.2f", currentDistanceKm)} км"
         tvDuration.text = "Время: ${formatTime(currentDurationMinutes)}"
         tvCargo.text = "Тоннаж: ${currentCargoWeight} т"
-        tvReward.text = "Сумма: ${String.format("%.0f", currentRewardAmount)} ₽"
-        tvExpense.text = "Расходы: ${String.format("%.0f", totalExpense)} ₽"
-        tvProfit.text = "Прибыль: ${String.format("%.0f", profit)} ₽"
+        tvReward.text = "Сумма: ${String.format("%.0f", currentRewardAmount)} руб"
+        tvExpense.text = "Расходы: ${String.format("%.0f", totalExpense)} руб"
+        tvProfit.text = "Прибыль: ${String.format("%.0f", profit)} руб"
 
         tvProfit.setTextColor(if (profit < 0) Color.RED else Color.parseColor("#2E7D32"))
         llRouteInfo.visibility = View.VISIBLE
@@ -280,50 +260,27 @@ class LogistActivity : AppCompatActivity() {
         val end = endPoint!!
 
         val uri = Uri.parse(
-            "http://maps.google.com/maps?saddr=${start.first},${start.second}&daddr=${end.first},${end.second}"
+            "https://www.google.com/maps/dir/${start.first},${start.second}/${end.first},${end.second}"
         )
         val intent = Intent(Intent.ACTION_VIEW, uri)
         intent.setPackage("com.google.android.apps.maps")
 
         try {
             startActivity(intent)
-            Toast.makeText(this, "🗺️ Открываю маршрут в Google Maps", Toast.LENGTH_LONG).show()
         } catch (e: Exception) {
             val webIntent = Intent(Intent.ACTION_VIEW, uri)
             startActivity(webIntent)
-            Toast.makeText(this, "🌐 Открываю в браузере", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun showSaveDialog() {
-        val builder = AlertDialog.Builder(this)
-        builder.setTitle("💾 Сохранить маршрут")
-
-        val inputName = EditText(this).apply {
-            hint = "Название маршрута"
-            setText("$currentStartAddress → $currentEndAddress")
+    private fun saveRouteToDatabase() {
+        if (!routeCalculated) {
+            Toast.makeText(this, "Сначала рассчитайте маршрут!", Toast.LENGTH_SHORT).show()
+            return
         }
 
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(50, 20, 50, 20)
-            addView(inputName)
-        }
-
-        builder.setView(container)
-
-        builder.setPositiveButton("Сохранить") { dialog, _ ->
-            val routeName = inputName.text.toString().ifEmpty { "Маршрут ${System.currentTimeMillis()}" }
-            saveRouteToDatabase(routeName)
-            dialog.dismiss()
-        }
-
-        builder.setNegativeButton("Отмена", null)
-        builder.show()
-    }
-
-    private fun saveRouteToDatabase(routeName: String) {
         progressBar.visibility = View.VISIBLE
+        btnSaveRoute.isEnabled = false
 
         lifecycleScope.launch {
             try {
@@ -338,7 +295,7 @@ class LogistActivity : AppCompatActivity() {
                     durationMinutes = currentDurationMinutes,
                     cargoWeight = currentCargoWeight,
                     cargoDescription = "Груз: $currentCargoWeight т",
-                    createdBy = userId,
+                    createdBy = logistId,
                     rewardAmount = currentRewardAmount,
                     assignedDriver = null
                 )
@@ -346,16 +303,17 @@ class LogistActivity : AppCompatActivity() {
                 val success = Database.createRoute(route)
                 if (success) {
                     routeSaved = true
-                    btnSaveRoute.text = "✅ Сохранено"
-                    btnSaveRoute.isEnabled = false
-                    Toast.makeText(this@LogistActivity, "✅ Маршрут сохранён!", Toast.LENGTH_SHORT).show()
+                    btnSaveRoute.text = "Сохранено"
+                    Toast.makeText(this@LogistActivity, "Маршрут сохранен!", Toast.LENGTH_SHORT).show()
                     loadCreatedRoutes()
+                    clearFormAfterSave()
                 } else {
-                    Toast.makeText(this@LogistActivity, "❌ Ошибка сохранения маршрута", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@LogistActivity, "Ошибка сохранения маршрута", Toast.LENGTH_SHORT).show()
+                    btnSaveRoute.isEnabled = true
                 }
             } catch (e: Exception) {
-                Toast.makeText(this@LogistActivity, "❌ Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
-                Log.e(TAG, "Ошибка сохранения: ${e.message}")
+                Toast.makeText(this@LogistActivity, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
+                btnSaveRoute.isEnabled = true
             } finally {
                 progressBar.visibility = View.GONE
             }
@@ -365,104 +323,160 @@ class LogistActivity : AppCompatActivity() {
     private fun loadDrivers() {
         lifecycleScope.launch {
             try {
-                val drivers = Database.getAvailableDrivers()
-                driversList.clear()
-                driversList.addAll(drivers.map { driver ->
-                    DriverInfo(
-                        idDriver = driver.idDriver,
-                        fullName = driver.fullName,
-                        vehicleModel = driver.vehicleModel,
-                        vehicleNumber = driver.vehicleNumber,
-                        vehicleCapacity = driver.vehicleCapacity
-                    )
-                })
-
-                val driverNames = driversList.map {
-                    "${it.fullName} | ${it.vehicleModel} | ${it.vehicleCapacity} т"
-                }
-
-                if (driverNames.isEmpty()) {
-                    val adapter = ArrayAdapter(this@LogistActivity, android.R.layout.simple_spinner_item, listOf("Нет водителей"))
-                    spinnerDrivers.adapter = adapter
-                    btnAssignDriver.isEnabled = false
-                } else {
-                    val adapter = ArrayAdapter(this@LogistActivity, android.R.layout.simple_spinner_item, driverNames)
-                    adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-                    spinnerDrivers.adapter = adapter
-
-                    spinnerDrivers.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                        override fun onItemSelected(parent: AdapterView<*>, view: View?, position: Int, id: Long) {
-                            if (position < driversList.size) {
-                                selectedDriverId = driversList[position].idDriver
-                            }
-                        }
-                        override fun onNothingSelected(parent: AdapterView<*>) {}
-                    }
-                    btnAssignDriver.isEnabled = true
-                }
+                driversList = Database.getAvailableDrivers().toMutableList()
             } catch (e: Exception) {
                 Toast.makeText(this@LogistActivity, "Ошибка загрузки водителей: ${e.message}", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    private fun assignDriverToRoute() {
-        if (currentDistanceKm == 0.0) {
-            Toast.makeText(this, "Сначала рассчитайте маршрут", Toast.LENGTH_SHORT).show()
+    private fun showAssignDriverDialog(route: com.example.varfnik.data.Route) {
+        if (driversList.isEmpty()) {
+            Toast.makeText(this, "Нет доступных водителей для назначения", Toast.LENGTH_SHORT).show()
             return
         }
 
-        if (selectedDriverId == null) {
-            Toast.makeText(this, "Выберите водителя", Toast.LENGTH_SHORT).show()
-            return
+        // Создаем кастомный диалог
+        val dialogView = LinearLayout(this)
+        dialogView.orientation = LinearLayout.VERTICAL
+        dialogView.setPadding(60, 40, 60, 20)
+
+        // Текст с информацией о маршруте
+        val tvRouteInfo = TextView(this).apply {
+            text = "Маршрут: ${route.routeNumber}\n${route.startAddress} -> ${route.endAddress}\nВес: ${route.cargoWeight} т\nСумма: ${String.format("%.0f", route.rewardAmount)} руб"
+            textSize = 14f
+            setTextColor(Color.parseColor("#333333"))
+            setPadding(0, 0, 0, 20)
+        }
+        dialogView.addView(tvRouteInfo)
+
+        // Подпись для спиннера
+        val tvSelectDriver = TextView(this).apply {
+            text = "Выберите водителя:"
+            textSize = 14f
+            setTextColor(Color.parseColor("#666666"))
+            setPadding(0, 0, 0, 8)
+        }
+        dialogView.addView(tvSelectDriver)
+
+        // Выпадающий список водителей
+        val driverNames = driversList.map {
+            "${it.fullName} | ${it.vehicleModel} | ${it.vehicleCapacity} т"
         }
 
+        val spinner = Spinner(this)
+        val spinnerAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, driverNames)
+        spinnerAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spinner.adapter = spinnerAdapter
+        dialogView.addView(spinner)
+
+        // Контейнер для кнопок
+        val buttonLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 24 }
+        }
+
+        // Кнопка Назначить
+        val btnAssign = Button(this).apply {
+            text = "Назначить"
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply { marginEnd = 10 }
+            setBackgroundColor(Color.parseColor("#4CAF50"))
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                val selectedPosition = spinner.selectedItemPosition
+                if (selectedPosition >= 0 && selectedPosition < driversList.size) {
+                    val selectedDriver = driversList[selectedPosition]
+                    assignDriverToRoute(route.idRoute, selectedDriver.idDriver, selectedDriver.fullName)
+                }
+                (dialogView.parent as? androidx.appcompat.app.AlertDialog)?.dismiss()
+            }
+        }
+
+        // Кнопка Отмена
+        val btnCancel = Button(this).apply {
+            text = "Отмена"
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+            setBackgroundColor(Color.parseColor("#F44336"))
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                (dialogView.parent as? androidx.appcompat.app.AlertDialog)?.dismiss()
+            }
+        }
+
+        buttonLayout.addView(btnAssign)
+        buttonLayout.addView(btnCancel)
+        dialogView.addView(buttonLayout)
+
+        // Показываем диалог
+        AlertDialog.Builder(this)
+            .setTitle("Назначить водителя")
+            .setView(dialogView)
+            .show()
+    }
+
+    private fun assignDriverToRoute(routeId: Int, driverId: Int, driverName: String) {
         progressBar.visibility = View.VISIBLE
-        btnAssignDriver.isEnabled = false
 
         lifecycleScope.launch {
             try {
-                val route = RouteCreate(
-                    startLat = startPoint?.first ?: 0.0,
-                    startLng = startPoint?.second ?: 0.0,
-                    startAddress = currentStartAddress,
-                    endLat = endPoint?.first ?: 0.0,
-                    endLng = endPoint?.second ?: 0.0,
-                    endAddress = currentEndAddress,
-                    distanceKm = currentDistanceKm,
-                    durationMinutes = currentDurationMinutes,
-                    cargoWeight = currentCargoWeight,
-                    cargoDescription = "Груз: $currentCargoWeight т",
-                    createdBy = userId,
-                    rewardAmount = currentRewardAmount,
-                    assignedDriver = selectedDriverId!!
-                )
+                val success = Database.assignDriverToRoute(routeId, driverId)
 
-                val success = Database.createRouteWithDriver(route)
                 if (success) {
-                    Toast.makeText(this@LogistActivity, "Маршрут назначен водителю!", Toast.LENGTH_LONG).show()
-                    clearForm()
+                    Toast.makeText(this@LogistActivity, "Водитель $driverName назначен на маршрут!", Toast.LENGTH_LONG).show()
                     loadCreatedRoutes()
                     loadDrivers()
                 } else {
-                    Toast.makeText(this@LogistActivity, "Ошибка назначения маршрута", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@LogistActivity, "Ошибка назначения водителя", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 Toast.makeText(this@LogistActivity, "Ошибка: ${e.message}", Toast.LENGTH_SHORT).show()
             } finally {
                 progressBar.visibility = View.GONE
-                btnAssignDriver.isEnabled = true
             }
         }
+    }
+
+    private fun deleteRoute(routeId: Int, routeNumber: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Удалить маршрут")
+            .setMessage("Вы уверены, что хотите удалить маршрут ${routeNumber}?")
+            .setPositiveButton("Удалить") { _, _ ->
+                lifecycleScope.launch {
+                    try {
+                        val success = Database.deleteRoute(routeId)
+                        if (success) {
+                            Toast.makeText(this@LogistActivity, "Маршрут удален", Toast.LENGTH_SHORT).show()
+                            loadCreatedRoutes()
+                        } else {
+                            Toast.makeText(this@LogistActivity, "Ошибка удаления маршрута", Toast.LENGTH_SHORT).show()
+                        }
+                    } catch (e: Exception) {
+                        Toast.makeText(this@LogistActivity, "Ошибка: ${e.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     private fun loadCreatedRoutes() {
         lifecycleScope.launch {
             try {
-                val routes = Database.getRoutesByLogist(userId)
+                val routes = Database.getRoutesByLogist(logistId)
                 displayRoutes(routes)
             } catch (e: Exception) {
-                Log.e(TAG, "Ошибка загрузки маршрутов: ${e.message}")
+                Toast.makeText(this@LogistActivity, "Ошибка загрузки маршрутов: ${e.message}", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -472,8 +486,9 @@ class LogistActivity : AppCompatActivity() {
 
         if (routes.isEmpty()) {
             val tvNoRoutes = TextView(this).apply {
-                text = "📭 Нет сохранённых маршрутов"
+                text = "Нет созданных маршрутов"
                 textSize = 16f
+                setTextColor(Color.parseColor("#666666"))
                 setPadding(0, 40, 0, 40)
                 gravity = android.view.Gravity.CENTER
             }
@@ -481,91 +496,150 @@ class LogistActivity : AppCompatActivity() {
             return
         }
 
-        val tvTitle = TextView(this).apply {
-            text = "📋 Мои маршруты (${routes.size})"
-            textSize = 18f
-            setPadding(0, 20, 0, 10)
-            setTextColor(Color.BLACK)
-        }
-        routesContainer.addView(tvTitle)
-
         routes.forEach { route ->
-            val routeCard = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setBackgroundResource(android.R.drawable.dialog_frame)
-                setPadding(30, 20, 30, 20)
+            val card = CardView(this).apply {
+                radius = 12f
+                elevation = 4f
+                useCompatPadding = true
+                setCardBackgroundColor(Color.WHITE)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = 10 }
+                ).apply { bottomMargin = 12 }
             }
 
-            val expense = route.distanceKm * 30.0 + route.cargoWeight * 500.0
+            val innerLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(20, 16, 20, 16)
+            }
+
+            val expense = route.distanceKm * 35.0 + route.cargoWeight * 600.0
             val profit = route.rewardAmount - expense
 
-            val tvRouteName = TextView(this).apply {
-                text = "🛤️ ${route.startAddress} → ${route.endAddress}"
+            val statusText = when (route.status) {
+                "pending" -> "Ожидает назначения"
+                "assigned" -> "Назначен"
+                "in_progress" -> "В пути"
+                "completed" -> "Завершен"
+                else -> route.status
+            }
+
+            val statusColor = when (route.status) {
+                "pending" -> Color.parseColor("#FF9800")
+                "assigned" -> Color.parseColor("#2196F3")
+                "in_progress" -> Color.parseColor("#4CAF50")
+                "completed" -> Color.parseColor("#9E9E9E")
+                else -> Color.parseColor("#666666")
+            }
+
+            val tvNumber = TextView(this).apply {
+                text = "Маршрут ${route.routeNumber}"
                 textSize = 16f
-                setTextColor(Color.BLACK)
+                setTextColor(Color.parseColor("#333333"))
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setPadding(0, 0, 0, 8)
             }
 
-            val tvRouteInfo = TextView(this).apply {
-                text = "📍 Расстояние: ${String.format("%.1f", route.distanceKm)} км\n" +
-                        "💰 Прибыль: ${String.format("%.0f", profit)} ₽\n" +
-                        "📦 Груз: ${route.cargoWeight} т\n" +
-                        "💵 Награда: ${String.format("%.0f", route.rewardAmount)} ₽\n" +
-                        "📊 Статус: ${getStatusText(route.status)}"
+            val divider = View(this).apply {
+                setBackgroundColor(Color.parseColor("#E0E0E0"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    1
+                )
+                setPadding(0, 0, 0, 12)
+            }
+
+            val tvInfo = TextView(this).apply {
+                text = "Откуда: ${route.startAddress}\n" +
+                        "Куда: ${route.endAddress}\n" +
+                        "Расстояние: ${String.format("%.1f", route.distanceKm)} км\n" +
+                        "Время: ${formatTime(route.durationMinutes)}\n" +
+                        "Груз: ${route.cargoWeight} т\n" +
+                        "Сумма: ${String.format("%.0f", route.rewardAmount)} руб\n" +
+                        "Прибыль: ${String.format("%.0f", profit)} руб"
+                textSize = 13f
+                setTextColor(Color.parseColor("#666666"))
+                setPadding(0, 0, 0, 12)
+            }
+
+            val statusLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(0, 8, 0, 8)
+            }
+
+            val statusDot = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(10, 10).apply {
+                    marginEnd = 8
+                }
+                setBackgroundColor(statusColor)
+            }
+
+            val tvStatus = TextView(this).apply {
+                text = "Статус: $statusText"
                 textSize = 12f
-                setTextColor(Color.DKGRAY)
+                setTextColor(statusColor)
             }
 
-            val btnOpenRoute = Button(this).apply {
-                text = "🗺️ Открыть маршрут"
+            statusLayout.addView(statusDot)
+            statusLayout.addView(tvStatus)
+
+            val buttonLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 10 }
+                ).apply { topMargin = 12 }
+            }
+
+            val btnAssign = Button(this).apply {
+                text = if (route.status == "pending") "Назначить водителя" else "Сменить водителя"
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply { marginEnd = 8 }
+                setBackgroundColor(Color.parseColor("#2196F3"))
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                setAllCaps(false)
+                visibility = if (route.status == "pending" || route.status == "assigned") View.VISIBLE else View.GONE
                 setOnClickListener {
-                    openRouteInMaps(route)
+                    showAssignDriverDialog(route)
                 }
             }
 
-            routeCard.addView(tvRouteName)
-            routeCard.addView(tvRouteInfo)
-            routeCard.addView(btnOpenRoute)
+            val btnDelete = Button(this).apply {
+                text = "Удалить"
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                )
+                setBackgroundColor(Color.parseColor("#F44336"))
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                setAllCaps(false)
+                setOnClickListener {
+                    deleteRoute(route.idRoute, route.routeNumber)
+                }
+            }
 
-            routesContainer.addView(routeCard)
+            buttonLayout.addView(btnAssign)
+            buttonLayout.addView(btnDelete)
+
+            innerLayout.addView(tvNumber)
+            innerLayout.addView(divider)
+            innerLayout.addView(tvInfo)
+            innerLayout.addView(statusLayout)
+            innerLayout.addView(buttonLayout)
+
+            card.addView(innerLayout)
+            routesContainer.addView(card)
         }
     }
 
-    private fun getStatusText(status: String): String {
-        return when (status) {
-            "assigned" -> "✅ Назначен"
-            "pending" -> "⏳ Ожидает"
-            "in_progress" -> "🚚 В пути"
-            "completed" -> "🏁 Завершен"
-            else -> "📋 $status"
-        }
-    }
-
-    private fun openRouteInMaps(route: com.example.varfnik.data.Route) {
-        val uri = Uri.parse(
-            "http://maps.google.com/maps?saddr=${route.startLat},${route.startLng}&daddr=${route.endLat},${route.endLng}"
-        )
-        val intent = Intent(Intent.ACTION_VIEW, uri)
-        intent.setPackage("com.google.android.apps.maps")
-
-        try {
-            startActivity(intent)
-            Toast.makeText(this, "🗺️ Открываю маршрут", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            val webIntent = Intent(Intent.ACTION_VIEW, uri)
-            startActivity(webIntent)
-            Toast.makeText(this, "🌐 Открываю в браузере", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun clearForm() {
+    private fun clearFormAfterSave() {
         etStartPoint.text.clear()
         etEndPoint.text.clear()
         etCargoWeight.text.clear()
@@ -575,8 +649,11 @@ class LogistActivity : AppCompatActivity() {
         currentDurationMinutes = 0
         startPoint = null
         endPoint = null
+        currentStartAddress = ""
+        currentEndAddress = ""
+        routeCalculated = false
         routeSaved = false
-        btnSaveRoute.text = "💾 Сохранить маршрут"
+        btnSaveRoute.text = "Сохранить маршрут"
         btnSaveRoute.isEnabled = true
     }
 

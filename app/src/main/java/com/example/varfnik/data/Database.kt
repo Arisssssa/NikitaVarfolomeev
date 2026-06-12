@@ -1,10 +1,13 @@
 package com.example.varfnik.data
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.PreparedStatement
+import java.text.SimpleDateFormat
+import java.util.*
 
 object Database {
 
@@ -78,6 +81,54 @@ object Database {
         return@withContext null
     }
 
+    suspend fun getLogistIdByUserId(userId: Int): Int = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = "SELECT id_logist FROM logistics WHERE id_user = ?"
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setInt(1, userId)
+            val resultSet = preparedStatement.executeQuery()
+
+            if (resultSet.next()) {
+                return@withContext resultSet.getInt("id_logist")
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext 1 // Возвращаем 1 как default
+    }
+
+    suspend fun getDriverIdByUserId(userId: Int): Int = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = "SELECT id_driver FROM drivers WHERE id_user = ?"
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setInt(1, userId)
+            val resultSet = preparedStatement.executeQuery()
+
+            if (resultSet.next()) {
+                return@withContext resultSet.getInt("id_driver")
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext 0
+    }
+
+    // ==================== РЕГИСТРАЦИЯ ====================
+
     suspend fun isLoginExists(login: String): Boolean = withContext(Dispatchers.IO) {
         var connection: Connection? = null
         var preparedStatement: PreparedStatement? = null
@@ -122,6 +173,120 @@ object Database {
         return@withContext false
     }
 
+    suspend fun registerUser(
+        login: String,
+        password: String,
+        lastName: String,
+        firstName: String,
+        middleName: String?,
+        phone: String,
+        email: String,
+        roleId: Int,
+        roleName: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var authStmt: PreparedStatement? = null
+        var userStmt: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            connection.autoCommit = false
+
+            val authSql = """
+                INSERT INTO auth (login, password, id_role, is_active, created_at) 
+                VALUES (?, ?, ?, 1, NOW())
+            """
+            authStmt = connection.prepareStatement(authSql, PreparedStatement.RETURN_GENERATED_KEYS)
+            authStmt.setString(1, login)
+            authStmt.setString(2, password)
+            authStmt.setInt(3, roleId)
+            authStmt.executeUpdate()
+
+            val generatedKeys = authStmt.generatedKeys
+            var idAuth = 0
+            if (generatedKeys.next()) {
+                idAuth = generatedKeys.getInt(1)
+            }
+            authStmt.close()
+
+            if (idAuth == 0) {
+                connection.rollback()
+                return@withContext false
+            }
+
+            val userSql = """
+                INSERT INTO users (id_auth, last_name, first_name, middle_name, phone, email, birth_date) 
+                VALUES (?, ?, ?, ?, ?, ?, NULL)
+            """
+            userStmt = connection.prepareStatement(userSql)
+            userStmt.setInt(1, idAuth)
+            userStmt.setString(2, lastName)
+            userStmt.setString(3, firstName)
+            userStmt.setString(4, middleName)
+            userStmt.setString(5, phone)
+            userStmt.setString(6, email)
+            userStmt.executeUpdate()
+            userStmt.close()
+
+            val getIdUserSql = "SELECT id_user FROM users WHERE id_auth = ?"
+            val getIdUserStmt = connection.prepareStatement(getIdUserSql)
+            getIdUserStmt.setInt(1, idAuth)
+            val idUserResult = getIdUserStmt.executeQuery()
+            var idUser = 0
+            if (idUserResult.next()) {
+                idUser = idUserResult.getInt("id_user")
+            }
+            getIdUserStmt.close()
+
+            if (idUser == 0) {
+                connection.rollback()
+                return@withContext false
+            }
+
+            if (roleName == "LOGIST") {
+                val logistSql = "INSERT INTO logistics (id_user, specialization, experience_years) VALUES (?, 'Логист', 0)"
+                val logistStmt = connection.prepareStatement(logistSql)
+                logistStmt.setInt(1, idUser)
+                logistStmt.executeUpdate()
+                logistStmt.close()
+            }
+
+            if (roleName == "DRIVER") {
+                val driverSql = """
+                    INSERT INTO drivers (id_user, vehicle_model, vehicle_number, vehicle_capacity, current_status, rating, total_trips, completed_trips) 
+                    VALUES (?, '', '', 0.0, 'available', 5.00, 0, 0)
+                """
+                val driverStmt = connection.prepareStatement(driverSql)
+                driverStmt.setInt(1, idUser)
+                driverStmt.executeUpdate()
+                driverStmt.close()
+            }
+
+            if (roleName == "WAREHOUSE_WORKER") {
+                val workerSql = """
+                    INSERT INTO warehouse_workers (id_user, warehouse_section, shift) 
+                    VALUES (?, 'Основной склад', 'morning')
+                """
+                val workerStmt = connection.prepareStatement(workerSql)
+                workerStmt.setInt(1, idUser)
+                workerStmt.executeUpdate()
+                workerStmt.close()
+            }
+
+            connection.commit()
+            return@withContext true
+
+        } catch (e: Exception) {
+            e.printStackTrace()
+            connection?.rollback()
+        } finally {
+            authStmt?.close()
+            userStmt?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
     // ==================== ВОДИТЕЛИ ====================
 
     suspend fun getAvailableDrivers(): List<DriverInfo> = withContext(Dispatchers.IO) {
@@ -143,6 +308,7 @@ object Database {
                 FROM drivers d
                 JOIN users u ON d.id_user = u.id_user
                 WHERE d.current_status = 'available'
+                ORDER BY u.last_name
             """
             preparedStatement = connection.prepareStatement(sql)
             val resultSet = preparedStatement.executeQuery()
@@ -160,8 +326,8 @@ object Database {
                 drivers.add(DriverInfo(
                     idDriver = resultSet.getInt("id_driver"),
                     fullName = fullName,
-                    vehicleModel = resultSet.getString("vehicle_model") ?: "",
-                    vehicleNumber = resultSet.getString("vehicle_number") ?: "",
+                    vehicleModel = resultSet.getString("vehicle_model") ?: "Не указано",
+                    vehicleNumber = resultSet.getString("vehicle_number") ?: "Не указан",
                     vehicleCapacity = resultSet.getDouble("vehicle_capacity")
                 ))
             }
@@ -173,6 +339,8 @@ object Database {
         }
         drivers
     }
+
+    // ==================== МАРШРУТЫ ДЛЯ ВОДИТЕЛЯ ====================
 
     suspend fun getDriverRoutes(driverUserId: Int): List<Route> = withContext(Dispatchers.IO) {
         val routes = mutableListOf<Route>()
@@ -193,7 +361,8 @@ object Database {
                     r.cargo_weight,
                     r.reward_amount,
                     r.status,
-                    r.cargo_description
+                    r.cargo_description,
+                    r.created_at
                 FROM routes r
                 JOIN drivers d ON r.assigned_driver = d.id_driver
                 WHERE d.id_user = ?
@@ -213,7 +382,7 @@ object Database {
             while (resultSet.next()) {
                 routes.add(Route(
                     idRoute = resultSet.getInt("id_route"),
-                    routeNumber = resultSet.getString("route_number") ?: "",
+                    routeNumber = resultSet.getString("route_number") ?: "R-${resultSet.getInt("id_route")}",
                     startAddress = resultSet.getString("start_address"),
                     endAddress = resultSet.getString("end_address"),
                     distanceKm = resultSet.getDouble("distance_km"),
@@ -235,59 +404,64 @@ object Database {
         routes
     }
 
-    // ==================== МАРШРУТЫ ====================
+    // ==================== МАРШРУТЫ ДЛЯ ЛОГИСТА ====================
 
-    // НОВЫЙ МЕТОД: createRoute - сохранение маршрута без назначения водителя
     suspend fun createRoute(route: RouteCreate): Boolean = withContext(Dispatchers.IO) {
         var connection: Connection? = null
         var preparedStatement: PreparedStatement? = null
+        var countStmt: PreparedStatement? = null
 
         try {
             connection = getConnection()
-            connection.autoCommit = false
 
-            val sql = """
-                INSERT INTO routes (
-                    route_number, start_point_lat, start_point_lng, start_address,
-                    end_point_lat, end_point_lng, end_address, distance_km,
-                    duration_minutes, cargo_weight, cargo_description, reward_amount,
-                    created_by, status, created_at
-                ) VALUES (
-                    CONCAT('R-', DATE_FORMAT(NOW(), '%Y%m%d'), '-', LPAD(?, 4, '0')),
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NOW()
-                )
-            """
-            preparedStatement = connection.prepareStatement(sql)
-
+            // Получаем следующий номер маршрута
             val countSql = "SELECT COUNT(*) FROM routes"
-            val countStmt = connection.prepareStatement(countSql)
+            countStmt = connection.prepareStatement(countSql)
             val countRs = countStmt.executeQuery()
             val nextNum = if (countRs.next()) countRs.getInt(1) + 1 else 1
             countRs.close()
             countStmt.close()
 
-            preparedStatement.setInt(1, nextNum)
-            preparedStatement.setDouble(2, route.startLat)
-            preparedStatement.setDouble(3, route.startLng)
-            preparedStatement.setString(4, route.startAddress)
-            preparedStatement.setDouble(5, route.endLat)
-            preparedStatement.setDouble(6, route.endLng)
-            preparedStatement.setString(7, route.endAddress)
-            preparedStatement.setDouble(8, route.distanceKm)
-            preparedStatement.setInt(9, route.durationMinutes)
-            preparedStatement.setDouble(10, route.cargoWeight)
-            preparedStatement.setString(11, route.cargoDescription)
-            preparedStatement.setDouble(12, route.rewardAmount)
-            preparedStatement.setInt(13, route.createdBy)
+            val dateFormat = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+            val routeNumber = "R-${dateFormat.format(Date())}-${String.format("%04d", nextNum)}"
+
+            val sql = """
+                INSERT INTO routes (
+                    route_number,
+                    start_address, 
+                    end_address, 
+                    distance_km, 
+                    duration_minutes, 
+                    cargo_weight, 
+                    cargo_description, 
+                    reward_amount, 
+                    created_by, 
+                    status, 
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NOW())
+            """
+
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setString(1, routeNumber)
+            preparedStatement.setString(2, route.startAddress)
+            preparedStatement.setString(3, route.endAddress)
+            preparedStatement.setDouble(4, route.distanceKm)
+            preparedStatement.setInt(5, route.durationMinutes)
+            preparedStatement.setDouble(6, route.cargoWeight)
+            preparedStatement.setString(7, route.cargoDescription)
+            preparedStatement.setDouble(8, route.rewardAmount)
+            preparedStatement.setInt(9, route.createdBy)
 
             val result = preparedStatement.executeUpdate()
 
-            connection.commit()
+            Log.d("DATABASE", "Маршрут сохранен! ID: $routeNumber, created_by: ${route.createdBy}, result: $result")
+
             return@withContext result > 0
         } catch (e: Exception) {
             e.printStackTrace()
-            connection?.rollback()
+            Log.e("DATABASE", "Ошибка сохранения: ${e.message}")
         } finally {
+            countStmt?.close()
             preparedStatement?.close()
             connection?.close()
         }
@@ -297,45 +471,50 @@ object Database {
     suspend fun createRouteWithDriver(route: RouteCreate): Boolean = withContext(Dispatchers.IO) {
         var connection: Connection? = null
         var preparedStatement: PreparedStatement? = null
+        var countStmt: PreparedStatement? = null
 
         try {
             connection = getConnection()
             connection.autoCommit = false
 
-            val sql = """
-                INSERT INTO routes (
-                    route_number, start_point_lat, start_point_lng, start_address,
-                    end_point_lat, end_point_lng, end_address, distance_km,
-                    duration_minutes, cargo_weight, cargo_description, reward_amount,
-                    created_by, assigned_driver, status, created_at
-                ) VALUES (
-                    CONCAT('R-', DATE_FORMAT(NOW(), '%Y%m%d'), '-', LPAD(?, 4, '0')),
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'assigned', NOW()
-                )
-            """
-            preparedStatement = connection.prepareStatement(sql)
-
             val countSql = "SELECT COUNT(*) FROM routes"
-            val countStmt = connection.prepareStatement(countSql)
+            countStmt = connection.prepareStatement(countSql)
             val countRs = countStmt.executeQuery()
             val nextNum = if (countRs.next()) countRs.getInt(1) + 1 else 1
             countRs.close()
             countStmt.close()
 
-            preparedStatement.setInt(1, nextNum)
-            preparedStatement.setDouble(2, route.startLat)
-            preparedStatement.setDouble(3, route.startLng)
-            preparedStatement.setString(4, route.startAddress)
-            preparedStatement.setDouble(5, route.endLat)
-            preparedStatement.setDouble(6, route.endLng)
-            preparedStatement.setString(7, route.endAddress)
-            preparedStatement.setDouble(8, route.distanceKm)
-            preparedStatement.setInt(9, route.durationMinutes)
-            preparedStatement.setDouble(10, route.cargoWeight)
-            preparedStatement.setString(11, route.cargoDescription)
-            preparedStatement.setDouble(12, route.rewardAmount)
-            preparedStatement.setInt(13, route.createdBy)
-            preparedStatement.setInt(14, route.assignedDriver ?: 0)
+            val dateFormat = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+            val routeNumber = "R-${dateFormat.format(Date())}-${String.format("%04d", nextNum)}"
+
+            val sql = """
+                INSERT INTO routes (
+                    route_number,
+                    start_address, 
+                    end_address, 
+                    distance_km, 
+                    duration_minutes, 
+                    cargo_weight, 
+                    cargo_description, 
+                    reward_amount, 
+                    created_by, 
+                    assigned_driver, 
+                    status, 
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'assigned', NOW())
+            """
+
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setString(1, routeNumber)
+            preparedStatement.setString(2, route.startAddress)
+            preparedStatement.setString(3, route.endAddress)
+            preparedStatement.setDouble(4, route.distanceKm)
+            preparedStatement.setInt(5, route.durationMinutes)
+            preparedStatement.setDouble(6, route.cargoWeight)
+            preparedStatement.setString(7, route.cargoDescription)
+            preparedStatement.setDouble(8, route.rewardAmount)
+            preparedStatement.setInt(9, route.createdBy)
+            preparedStatement.setInt(10, route.assignedDriver ?: 0)
 
             preparedStatement.executeUpdate()
 
@@ -351,13 +530,14 @@ object Database {
             e.printStackTrace()
             connection?.rollback()
         } finally {
+            countStmt?.close()
             preparedStatement?.close()
             connection?.close()
         }
         return@withContext false
     }
 
-    suspend fun getRoutesByLogist(logistUserId: Int): List<Route> = withContext(Dispatchers.IO) {
+    suspend fun getRoutesByLogist(logistId: Int): List<Route> = withContext(Dispatchers.IO) {
         val routes = mutableListOf<Route>()
         var connection: Connection? = null
         var preparedStatement: PreparedStatement? = null
@@ -380,10 +560,7 @@ object Database {
                     u.last_name,
                     u.first_name,
                     d.vehicle_number,
-                    r.start_point_lat,
-                    r.start_point_lng,
-                    r.end_point_lat,
-                    r.end_point_lng
+                    r.created_at
                 FROM routes r
                 LEFT JOIN drivers d ON r.assigned_driver = d.id_driver
                 LEFT JOIN users u ON d.id_user = u.id_user
@@ -391,7 +568,7 @@ object Database {
                 ORDER BY r.created_at DESC
             """
             preparedStatement = connection.prepareStatement(sql)
-            preparedStatement.setInt(1, logistUserId)
+            preparedStatement.setInt(1, logistId)
             val resultSet = preparedStatement.executeQuery()
 
             while (resultSet.next()) {
@@ -401,7 +578,7 @@ object Database {
 
                 routes.add(Route(
                     idRoute = resultSet.getInt("id_route"),
-                    routeNumber = resultSet.getString("route_number") ?: "",
+                    routeNumber = resultSet.getString("route_number") ?: "R-${resultSet.getInt("id_route")}",
                     startAddress = resultSet.getString("start_address"),
                     endAddress = resultSet.getString("end_address"),
                     distanceKm = resultSet.getDouble("distance_km"),
@@ -411,11 +588,7 @@ object Database {
                     status = resultSet.getString("status"),
                     cargoDescription = resultSet.getString("cargo_description") ?: "",
                     driverName = driverName,
-                    vehicleNumber = resultSet.getString("vehicle_number") ?: "",
-                    startLat = resultSet.getDouble("start_point_lat"),
-                    startLng = resultSet.getDouble("start_point_lng"),
-                    endLat = resultSet.getDouble("end_point_lat"),
-                    endLng = resultSet.getDouble("end_point_lng")
+                    vehicleNumber = resultSet.getString("vehicle_number") ?: ""
                 ))
             }
         } catch (e: Exception) {
@@ -433,18 +606,17 @@ object Database {
 
         try {
             connection = getConnection()
-            connection.autoCommit = false
 
             val sql = when (status) {
                 "completed" -> "UPDATE routes SET status = ?, completed_at = NOW() WHERE id_route = ?"
-                "in_progress" -> "UPDATE routes SET status = ?, started_at = NOW() WHERE id_route = ?"
+                "in_progress" -> "UPDATE routes SET status = ? WHERE id_route = ?"
                 else -> "UPDATE routes SET status = ? WHERE id_route = ?"
             }
 
             preparedStatement = connection.prepareStatement(sql)
             preparedStatement.setString(1, status)
             preparedStatement.setInt(2, routeId)
-            preparedStatement.executeUpdate()
+            val result = preparedStatement.executeUpdate()
 
             if (status == "completed") {
                 val updateDriverSql = """
@@ -459,13 +631,76 @@ object Database {
                 driverStmt.setInt(1, routeId)
                 driverStmt.executeUpdate()
                 driverStmt.close()
+            } else if (status == "in_progress") {
+                val updateDriverSql = "UPDATE drivers SET current_status = 'on_way' WHERE id_driver = (SELECT assigned_driver FROM routes WHERE id_route = ?)"
+                val driverStmt = connection.prepareStatement(updateDriverSql)
+                driverStmt.setInt(1, routeId)
+                driverStmt.executeUpdate()
+                driverStmt.close()
             }
 
+            return@withContext result > 0
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
+
+
+
+    suspend fun assignDriverToRoute(routeId: Int, driverId: Int): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            connection.autoCommit = false
+
+            val sql = """
+            UPDATE routes 
+            SET assigned_driver = ?, status = 'assigned' 
+            WHERE id_route = ?
+        """
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setInt(1, driverId)
+            preparedStatement.setInt(2, routeId)
+            val result = preparedStatement.executeUpdate()
+
+            val updateDriverSql = "UPDATE drivers SET current_status = 'busy' WHERE id_driver = ?"
+            val driverStmt = connection.prepareStatement(updateDriverSql)
+            driverStmt.setInt(1, driverId)
+            driverStmt.executeUpdate()
+            driverStmt.close()
+
             connection.commit()
-            return@withContext true
+            return@withContext result > 0
         } catch (e: Exception) {
             e.printStackTrace()
             connection?.rollback()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
+    suspend fun deleteRoute(routeId: Int): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = "DELETE FROM routes WHERE id_route = ?"
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setInt(1, routeId)
+            val result = preparedStatement.executeUpdate()
+            return@withContext result > 0
+        } catch (e: Exception) {
+            e.printStackTrace()
         } finally {
             preparedStatement?.close()
             connection?.close()
@@ -490,18 +725,6 @@ data class User(
     val fullName: String
         get() = "$lastName $firstName ${middleName ?: ""}".trim()
 }
-
-data class RegistrationData(
-    val login: String,
-    val password: String,
-    val lastName: String,
-    val firstName: String,
-    val middleName: String?,
-    val phone: String,
-    val email: String,
-    val birthDate: String?,
-    val role: String
-)
 
 data class DriverInfo(
     val idDriver: Int,
@@ -539,9 +762,6 @@ data class Route(
     val status: String,
     val cargoDescription: String = "",
     val driverName: String = "",
-    val vehicleNumber: String = "",
-    val startLat: Double = 0.0,
-    val startLng: Double = 0.0,
-    val endLat: Double = 0.0,
-    val endLng: Double = 0.0
+    val vehicleNumber: String = ""
 )
+

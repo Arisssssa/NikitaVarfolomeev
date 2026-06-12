@@ -6,7 +6,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.example.varfnik.R
 import com.example.varfnik.data.Database
-import com.example.varfnik.data.RegistrationData
 import kotlinx.coroutines.launch
 
 class RegisterActivity : AppCompatActivity() {
@@ -21,8 +20,10 @@ class RegisterActivity : AppCompatActivity() {
     private lateinit var spinnerRole: Spinner
     private lateinit var btnRegister: Button
     private lateinit var tvBackToLogin: TextView
+    private lateinit var progressBar: ProgressBar
 
     private var selectedRole = "DRIVER"
+    private var selectedRoleId = 2 // По умолчанию DRIVER (id_role=2)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,6 +46,7 @@ class RegisterActivity : AppCompatActivity() {
         spinnerRole = findViewById(R.id.spinnerRole)
         btnRegister = findViewById(R.id.btnRegister)
         tvBackToLogin = findViewById(R.id.tvBackToLogin)
+        progressBar = findViewById(R.id.progressBar)
     }
 
     private fun setupSpinner() {
@@ -60,6 +62,12 @@ class RegisterActivity : AppCompatActivity() {
                     1 -> "LOGIST"
                     2 -> "WAREHOUSE_WORKER"
                     else -> "DRIVER"
+                }
+                selectedRoleId = when (position) {
+                    0 -> 2  // DRIVER
+                    1 -> 3  // LOGIST
+                    2 -> 4  // WAREHOUSE_WORKER
+                    else -> 2
                 }
             }
             override fun onNothingSelected(parent: AdapterView<*>) {}
@@ -86,12 +94,21 @@ class RegisterActivity : AppCompatActivity() {
         val phone = etPhone.text.toString().trim()
         val email = etEmail.text.toString().trim()
 
+        // Валидация
         if (login.isEmpty()) {
             etLogin.error = "Введите логин"
             return
         }
+        if (login.length < 3) {
+            etLogin.error = "Логин должен быть не менее 3 символов"
+            return
+        }
         if (password.isEmpty()) {
             etPassword.error = "Введите пароль"
+            return
+        }
+        if (password.length < 4) {
+            etPassword.error = "Пароль должен быть не менее 4 символов"
             return
         }
         if (password != confirmPassword) {
@@ -110,35 +127,63 @@ class RegisterActivity : AppCompatActivity() {
             etEmail.error = "Введите email"
             return
         }
+        if (!android.util.Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
+            etEmail.error = "Введите корректный email"
+            return
+        }
+        if (phone.isNotEmpty() && phone.length < 10) {
+            etPhone.error = "Введите корректный телефон"
+            return
+        }
 
-        val registrationData = RegistrationData(
-            login = login,
-            password = password,
-            lastName = lastName,
-            firstName = firstName,
-            middleName = middleName.ifEmpty { null },
-            phone = phone,
-            email = email,
-            birthDate = null,
-            role = selectedRole
-        )
+        progressBar.visibility = android.view.View.VISIBLE
+        btnRegister.isEnabled = false
 
         lifecycleScope.launch {
             try {
+                // Проверка существования логина
                 val loginExists = Database.isLoginExists(login)
                 if (loginExists) {
+                    progressBar.visibility = android.view.View.GONE
+                    btnRegister.isEnabled = true
                     Toast.makeText(this@RegisterActivity, "Логин уже существует", Toast.LENGTH_SHORT).show()
                     return@launch
                 }
 
+                // Проверка существования email
                 val emailExists = Database.isEmailExists(email)
                 if (emailExists) {
+                    progressBar.visibility = android.view.View.GONE
+                    btnRegister.isEnabled = true
                     Toast.makeText(this@RegisterActivity, "Email уже существует", Toast.LENGTH_SHORT).show()
                     return@launch
                 }
 
-                Toast.makeText(this@RegisterActivity, "Регистрация временно недоступна", Toast.LENGTH_SHORT).show()
+                // Регистрация пользователя
+                val success = Database.registerUser(
+                    login = login,
+                    password = password,
+                    lastName = lastName,
+                    firstName = firstName,
+                    middleName = middleName.ifEmpty { null },
+                    phone = phone,
+                    email = email,
+                    roleId = selectedRoleId,
+                    roleName = selectedRole
+                )
+
+                progressBar.visibility = android.view.View.GONE
+                btnRegister.isEnabled = true
+
+                if (success) {
+                    Toast.makeText(this@RegisterActivity, "Регистрация успешна! Теперь войдите в систему.", Toast.LENGTH_LONG).show()
+                    finish()
+                } else {
+                    Toast.makeText(this@RegisterActivity, "Ошибка регистрации. Попробуйте позже.", Toast.LENGTH_SHORT).show()
+                }
             } catch (e: Exception) {
+                progressBar.visibility = android.view.View.GONE
+                btnRegister.isEnabled = true
                 e.printStackTrace()
                 Toast.makeText(this@RegisterActivity, "Ошибка: ${e.message}", Toast.LENGTH_SHORT).show()
             }

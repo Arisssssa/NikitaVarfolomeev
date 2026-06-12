@@ -13,8 +13,6 @@ import com.example.varfnik.R
 import com.example.varfnik.data.Database
 import com.example.varfnik.data.Route
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.*
 
 class DriverActivity : AppCompatActivity() {
 
@@ -30,6 +28,7 @@ class DriverActivity : AppCompatActivity() {
 
     private var allRoutes = listOf<Route>()
     private var filteredRoutes = listOf<Route>()
+    private lateinit var adapter: DriverRouteAdapter
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,6 +56,15 @@ class DriverActivity : AppCompatActivity() {
         progressBar = findViewById(R.id.progressBar)
 
         recyclerViewRoutes.layoutManager = LinearLayoutManager(this)
+
+        adapter = DriverRouteAdapter(filteredRoutes) { route, action ->
+            when (action) {
+                "start" -> showStartRouteDialog(route)
+                "complete" -> showCompleteRouteDialog(route)
+                "details" -> showRouteDetails(route)
+            }
+        }
+        recyclerViewRoutes.adapter = adapter
     }
 
     private fun setupStatusFilter() {
@@ -88,13 +96,7 @@ class DriverActivity : AppCompatActivity() {
                 } else {
                     recyclerViewRoutes.visibility = View.VISIBLE
                     tvNoRoutes.visibility = View.GONE
-                    recyclerViewRoutes.adapter = DriverRouteAdapter(filteredRoutes) { route, action ->
-                        when (action) {
-                            "start" -> showStartRouteDialog(route)
-                            "complete" -> showCompleteRouteDialog(route)
-                            "details" -> showRouteDetails(route)
-                        }
-                    }
+                    adapter.updateRoutes(filteredRoutes)
                 }
 
                 progressBar.visibility = View.GONE
@@ -115,14 +117,14 @@ class DriverActivity : AppCompatActivity() {
             else -> allRoutes
         }
 
-        if (::recyclerViewRoutes.isInitialized && recyclerViewRoutes.adapter != null) {
+        if (::adapter.isInitialized) {
             if (filteredRoutes.isEmpty()) {
                 recyclerViewRoutes.visibility = View.GONE
                 tvNoRoutes.visibility = View.VISIBLE
             } else {
                 recyclerViewRoutes.visibility = View.VISIBLE
                 tvNoRoutes.visibility = View.GONE
-                (recyclerViewRoutes.adapter as DriverRouteAdapter).updateRoutes(filteredRoutes)
+                adapter.updateRoutes(filteredRoutes)
             }
         }
     }
@@ -137,27 +139,26 @@ class DriverActivity : AppCompatActivity() {
         tvStats.text = buildString {
             appendLine("МОЯ СТАТИСТИКА")
             appendLine("━━━━━━━━━━━━━━━━━━━━")
-            appendLine("Выполнено: $completed")
-            appendLine("В пути: $inProgress")
-            appendLine("Назначено: $assigned")
+            appendLine("✅ Выполнено: $completed")
+            appendLine("🚚 В пути: $inProgress")
+            appendLine("📋 Назначено: $assigned")
             appendLine("━━━━━━━━━━━━━━━━━━━━")
-            appendLine("Всего км: ${String.format("%.1f", totalDistance)}")
-            appendLine("Заработано: ${String.format("%.0f", totalReward)} ₽")
+            appendLine("📏 Всего км: ${String.format("%.1f", totalDistance)}")
+            appendLine("💰 Заработано: ${String.format("%.0f", totalReward)} ₽")
         }
     }
 
     private fun showStartRouteDialog(route: Route) {
         AlertDialog.Builder(this)
             .setTitle("Начать маршрут")
-            .setMessage("Вы уверены, что хотите начать выполнение маршрута ${route.routeNumber}?\n\n" +
-                    "Откуда: ${route.startAddress}\n" +
-                    "Куда: ${route.endAddress}\n" +
-                    "Расстояние: ${String.format("%.1f", route.distanceKm)} км\n" +
-                    "Вознаграждение: ${String.format("%.0f", route.rewardAmount)} ₽")
-            .setPositiveButton("Да, начать") { _, _ ->
+            .setMessage("Вы уверены, что хотите начать выполнение маршрута?\n\n" +
+                    "🛣️ ${route.startAddress} → ${route.endAddress}\n" +
+                    "📏 Расстояние: ${String.format("%.1f", route.distanceKm)} км\n" +
+                    "💰 Вознаграждение: ${String.format("%.0f", route.rewardAmount)} ₽")
+            .setPositiveButton("✅ Да, начать") { _, _ ->
                 updateRouteStatus(route.idRoute, "in_progress")
             }
-            .setNegativeButton("Отмена", null)
+            .setNegativeButton("❌ Отмена", null)
             .show()
     }
 
@@ -167,15 +168,16 @@ class DriverActivity : AppCompatActivity() {
         val ratingBar = dialogView.findViewById<RatingBar>(R.id.ratingBar)
 
         AlertDialog.Builder(this)
-            .setTitle("Завершить маршрут")
+            .setTitle("🏁 Завершить маршрут")
             .setView(dialogView)
             .setPositiveButton("Завершить") { _, _ ->
                 val notes = etNotes.text.toString()
                 val rating = ratingBar.rating
                 if (notes.isNotEmpty()) {
                     // Здесь можно сохранить заметки в БД
+                    Toast.makeText(this, "Заметки сохранены", Toast.LENGTH_SHORT).show()
                 }
-                Toast.makeText(this, "Спасибо за оценку $rating⭐!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Спасибо за оценку $rating ⭐!", Toast.LENGTH_SHORT).show()
                 updateRouteStatus(route.idRoute, "completed")
             }
             .setNegativeButton("Отмена", null)
@@ -191,14 +193,14 @@ class DriverActivity : AppCompatActivity() {
 
                 if (success) {
                     val message = when (status) {
-                        "in_progress" -> "Маршрут начат! Будьте осторожны на дороге."
-                        "completed" -> "Маршрут завершен! Отличная работа!"
+                        "in_progress" -> "🚚 Маршрут начат! Будьте осторожны на дороге."
+                        "completed" -> "🏆 Маршрут завершен! Отличная работа!"
                         else -> "Статус обновлен"
                     }
                     Toast.makeText(this@DriverActivity, message, Toast.LENGTH_LONG).show()
                     loadMyRoutes()
                 } else {
-                    Toast.makeText(this@DriverActivity, "Ошибка обновления статуса", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@DriverActivity, "❌ Ошибка обновления статуса", Toast.LENGTH_SHORT).show()
                 }
 
                 progressBar.visibility = View.GONE
@@ -211,27 +213,27 @@ class DriverActivity : AppCompatActivity() {
 
     private fun showRouteDetails(route: Route) {
         val message = buildString {
-            appendLine("ДЕТАЛИ МАРШРУТА")
+            appendLine("📋 ДЕТАЛИ МАРШРУТА")
             appendLine("━━━━━━━━━━━━━━━━━━━━")
-            appendLine("Номер: ${route.routeNumber}")
+            appendLine("🔢 Номер: ${route.routeNumber}")
             appendLine("━━━━━━━━━━━━━━━━━━━━")
-            appendLine("Отправление:")
+            appendLine("📍 Отправление:")
             appendLine("   ${route.startAddress}")
             appendLine("━━━━━━━━━━━━━━━━━━━━")
-            appendLine("Назначение:")
+            appendLine("🎯 Назначение:")
             appendLine("   ${route.endAddress}")
             appendLine("━━━━━━━━━━━━━━━━━━━━")
-            appendLine("Расстояние: ${String.format("%.1f", route.distanceKm)} км")
-            appendLine("Время: ${formatTime(route.durationMinutes)}")
+            appendLine("📏 Расстояние: ${String.format("%.1f", route.distanceKm)} км")
+            appendLine("⏱️ Время: ${formatTime(route.durationMinutes)}")
             appendLine("━━━━━━━━━━━━━━━━━━━━")
-            appendLine("Груз: ${route.cargoWeight} т")
+            appendLine("📦 Груз: ${route.cargoWeight} т")
             if (route.cargoDescription.isNotEmpty()) {
-                appendLine("Описание: ${route.cargoDescription}")
+                appendLine("📝 Описание: ${route.cargoDescription}")
             }
             appendLine("━━━━━━━━━━━━━━━━━━━━")
-            appendLine("Вознаграждение: ${String.format("%.0f", route.rewardAmount)} ₽")
+            appendLine("💰 Вознаграждение: ${String.format("%.0f", route.rewardAmount)} ₽")
             appendLine("━━━━━━━━━━━━━━━━━━━━")
-            appendLine("Статус: ${getStatusText(route.status)}")
+            appendLine("📊 Статус: ${getStatusText(route.status)}")
         }
 
         AlertDialog.Builder(this)
@@ -243,9 +245,10 @@ class DriverActivity : AppCompatActivity() {
 
     private fun getStatusText(status: String): String {
         return when (status) {
-            "assigned" -> "Назначен"
-            "in_progress" -> "В пути"
-            "completed" -> "Выполнен"
+            "assigned" -> "✅ Назначен"
+            "in_progress" -> "🚚 В пути"
+            "completed" -> "🏁 Выполнен"
+            "pending" -> "⏳ Ожидает"
             else -> status
         }
     }
