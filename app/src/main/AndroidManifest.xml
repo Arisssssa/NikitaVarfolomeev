@@ -65,6 +65,10 @@
             android:name=".ui.logist.InvoicesManageActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".ui.warehouse.WarehouseReportActivity"
+            android:exported="false" />
+
 
         <meta-data
             android:name="com.yandex.mapkit.API_KEY"

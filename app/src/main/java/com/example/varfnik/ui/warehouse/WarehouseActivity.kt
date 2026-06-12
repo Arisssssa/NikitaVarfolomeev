@@ -1,5 +1,6 @@
 package com.example.varfnik.ui.warehouse
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
@@ -24,6 +25,7 @@ class WarehouseActivity : AppCompatActivity() {
     private lateinit var etSearch: EditText
     private lateinit var btnSearch: Button
     private lateinit var btnRefresh: Button
+    private lateinit var btnReportChart: Button
     private lateinit var invoicesContainer: LinearLayout
     private lateinit var progressBar: ProgressBar
 
@@ -59,6 +61,10 @@ class WarehouseActivity : AppCompatActivity() {
         btnRefresh.setOnClickListener {
             loadInvoices()
         }
+
+        btnReportChart.setOnClickListener {
+            startActivity(Intent(this, WarehouseReportActivity::class.java))
+        }
     }
 
     private fun initViews() {
@@ -68,6 +74,7 @@ class WarehouseActivity : AppCompatActivity() {
         etSearch = findViewById(R.id.etSearch)
         btnSearch = findViewById(R.id.btnSearch)
         btnRefresh = findViewById(R.id.btnRefresh)
+        btnReportChart = findViewById(R.id.btnReportChart)
         invoicesContainer = findViewById(R.id.invoicesContainer)
         progressBar = findViewById(R.id.progressBar)
 

@@ -1382,6 +1382,116 @@ object Database {
         return@withContext false
     }
 
+    suspend fun getWarehouseReport(period: String): ReportData = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        val dateCondition = when (period) {
+            "week" -> "DATE(created_at) >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)"
+            "month" -> "DATE(created_at) >= DATE_SUB(CURDATE(), INTERVAL 1 MONTH)"
+            "quarter" -> "DATE(created_at) >= DATE_SUB(CURDATE(), INTERVAL 3 MONTH)"
+            "year" -> "DATE(created_at) >= DATE_SUB(CURDATE(), INTERVAL 1 YEAR)"
+            else -> "1=1"
+        }
+
+        try {
+            connection = getConnection()
+
+            // Статистика по статусам
+            val statsSql = """
+            SELECT 
+                COUNT(CASE WHEN i.cargo_loaded = 0 AND (r.status = 'pending' OR r.status = 'assigned') THEN 1 END) as pending,
+                COUNT(CASE WHEN i.cargo_loaded = 1 AND (r.status = 'pending' OR r.status = 'assigned') THEN 1 END) as loaded,
+                COUNT(CASE WHEN r.status = 'in_progress' THEN 1 END) as in_progress,
+                COUNT(CASE WHEN r.status = 'completed' THEN 1 END) as completed,
+                SUM(r.cargo_weight) as total_weight,
+                COUNT(*) as total_invoices
+            FROM invoices i
+            JOIN routes r ON i.id_route = r.id_route
+            WHERE $dateCondition
+        """
+            preparedStatement = connection.prepareStatement(statsSql)
+            val rs = preparedStatement.executeQuery()
+
+            var pending = 0
+            var loaded = 0
+            var inProgress = 0
+            var completed = 0
+            var totalWeight = 0.0
+            var totalInvoices = 0
+
+            if (rs.next()) {
+                pending = rs.getInt("pending")
+                loaded = rs.getInt("loaded")
+                inProgress = rs.getInt("in_progress")
+                completed = rs.getInt("completed")
+                totalWeight = rs.getDouble("total_weight")
+                totalInvoices = rs.getInt("total_invoices")
+            }
+            rs.close()
+            preparedStatement.close()
+
+            // Среднее время загрузки
+            val avgTimeSql = """
+            SELECT AVG(TIMESTAMPDIFF(MINUTE, created_at, loaded_at)) as avg_minutes
+            FROM invoices i
+            WHERE loaded_at IS NOT NULL AND $dateCondition
+        """
+            preparedStatement = connection.prepareStatement(avgTimeSql)
+            val avgRs = preparedStatement.executeQuery()
+            var avgLoadTimeMinutes = 0.0
+            var avgLoadTimeHours = 0.0
+            if (avgRs.next() && avgRs.getDouble("avg_minutes") > 0) {
+                avgLoadTimeMinutes = avgRs.getDouble("avg_minutes")
+                avgLoadTimeHours = avgLoadTimeMinutes / 60
+            }
+            avgRs.close()
+            preparedStatement.close()
+
+            // Месячная статистика
+            val monthlySql = """
+            SELECT 
+                DATE_FORMAT(created_at, '%Y-%m') as month,
+                DATE_FORMAT(created_at, '%b %Y') as month_name,
+                COUNT(*) as count
+            FROM invoices i
+            WHERE $dateCondition
+            GROUP BY DATE_FORMAT(created_at, '%Y-%m'), DATE_FORMAT(created_at, '%b %Y')
+            ORDER BY month
+        """
+            preparedStatement = connection.prepareStatement(monthlySql)
+            val monthlyRs = preparedStatement.executeQuery()
+            val monthlyStats = mutableListOf<MonthlyStat>()
+            while (monthlyRs.next()) {
+                monthlyStats.add(
+                    MonthlyStat(
+                        monthName = monthlyRs.getString("month_name"),
+                        count = monthlyRs.getInt("count")
+                    )
+                )
+            }
+            monthlyRs.close()
+
+            return@withContext ReportData(
+                pendingCount = pending,
+                loadedCount = loaded,
+                inProgressCount = inProgress,
+                completedCount = completed,
+                totalWeight = totalWeight,
+                totalInvoices = totalInvoices,
+                avgLoadTimeMinutes = avgLoadTimeMinutes,
+                avgLoadTimeHours = avgLoadTimeHours,
+                monthlyStats = monthlyStats
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext ReportData(0, 0, 0, 0, 0.0, 0, 0.0, 0.0, emptyList())
+    }
+
     // ==================== DATA CLASSES ====================
 }
 
@@ -1480,4 +1590,21 @@ data class InvoiceFullInfo(
     val loadedByName: String?,
     val loadedAt: String?,
     val notes: String?
+)
+
+data class ReportData(
+    val pendingCount: Int,
+    val loadedCount: Int,
+    val inProgressCount: Int,
+    val completedCount: Int,
+    val totalWeight: Double,
+    val totalInvoices: Int,
+    val avgLoadTimeMinutes: Double,
+    val avgLoadTimeHours: Double,
+    val monthlyStats: List<MonthlyStat>
+)
+
+data class MonthlyStat(
+    val monthName: String,
+    val count: Int
 )
