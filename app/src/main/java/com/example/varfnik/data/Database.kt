@@ -237,6 +237,63 @@ object Database {
 
     // ==================== МАРШРУТЫ ====================
 
+    // НОВЫЙ МЕТОД: createRoute - сохранение маршрута без назначения водителя
+    suspend fun createRoute(route: RouteCreate): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            connection.autoCommit = false
+
+            val sql = """
+                INSERT INTO routes (
+                    route_number, start_point_lat, start_point_lng, start_address,
+                    end_point_lat, end_point_lng, end_address, distance_km,
+                    duration_minutes, cargo_weight, cargo_description, reward_amount,
+                    created_by, status, created_at
+                ) VALUES (
+                    CONCAT('R-', DATE_FORMAT(NOW(), '%Y%m%d'), '-', LPAD(?, 4, '0')),
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NOW()
+                )
+            """
+            preparedStatement = connection.prepareStatement(sql)
+
+            val countSql = "SELECT COUNT(*) FROM routes"
+            val countStmt = connection.prepareStatement(countSql)
+            val countRs = countStmt.executeQuery()
+            val nextNum = if (countRs.next()) countRs.getInt(1) + 1 else 1
+            countRs.close()
+            countStmt.close()
+
+            preparedStatement.setInt(1, nextNum)
+            preparedStatement.setDouble(2, route.startLat)
+            preparedStatement.setDouble(3, route.startLng)
+            preparedStatement.setString(4, route.startAddress)
+            preparedStatement.setDouble(5, route.endLat)
+            preparedStatement.setDouble(6, route.endLng)
+            preparedStatement.setString(7, route.endAddress)
+            preparedStatement.setDouble(8, route.distanceKm)
+            preparedStatement.setInt(9, route.durationMinutes)
+            preparedStatement.setDouble(10, route.cargoWeight)
+            preparedStatement.setString(11, route.cargoDescription)
+            preparedStatement.setDouble(12, route.rewardAmount)
+            preparedStatement.setInt(13, route.createdBy)
+
+            val result = preparedStatement.executeUpdate()
+
+            connection.commit()
+            return@withContext result > 0
+        } catch (e: Exception) {
+            e.printStackTrace()
+            connection?.rollback()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
     suspend fun createRouteWithDriver(route: RouteCreate): Boolean = withContext(Dispatchers.IO) {
         var connection: Connection? = null
         var preparedStatement: PreparedStatement? = null
@@ -322,11 +379,15 @@ object Database {
                     r.cargo_description,
                     u.last_name,
                     u.first_name,
-                    d.vehicle_number
+                    d.vehicle_number,
+                    r.start_point_lat,
+                    r.start_point_lng,
+                    r.end_point_lat,
+                    r.end_point_lng
                 FROM routes r
                 LEFT JOIN drivers d ON r.assigned_driver = d.id_driver
                 LEFT JOIN users u ON d.id_user = u.id_user
-                WHERE r.created_by = (SELECT id_logist FROM logistics WHERE id_user = ?)
+                WHERE r.created_by = ?
                 ORDER BY r.created_at DESC
             """
             preparedStatement = connection.prepareStatement(sql)
@@ -350,7 +411,11 @@ object Database {
                     status = resultSet.getString("status"),
                     cargoDescription = resultSet.getString("cargo_description") ?: "",
                     driverName = driverName,
-                    vehicleNumber = resultSet.getString("vehicle_number") ?: ""
+                    vehicleNumber = resultSet.getString("vehicle_number") ?: "",
+                    startLat = resultSet.getDouble("start_point_lat"),
+                    startLng = resultSet.getDouble("start_point_lng"),
+                    endLat = resultSet.getDouble("end_point_lat"),
+                    endLng = resultSet.getDouble("end_point_lng")
                 ))
             }
         } catch (e: Exception) {
@@ -410,8 +475,6 @@ object Database {
 
     // ==================== DATA CLASSES ====================
 }
-
-
 
 data class User(
     val idUser: Int,
@@ -476,5 +539,9 @@ data class Route(
     val status: String,
     val cargoDescription: String = "",
     val driverName: String = "",
-    val vehicleNumber: String = ""
+    val vehicleNumber: String = "",
+    val startLat: Double = 0.0,
+    val startLng: Double = 0.0,
+    val endLat: Double = 0.0,
+    val endLng: Double = 0.0
 )

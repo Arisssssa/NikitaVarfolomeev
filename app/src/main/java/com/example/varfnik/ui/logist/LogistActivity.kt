@@ -1,10 +1,16 @@
 package com.example.varfnik.ui.logist
 
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
 import androidx.lifecycle.lifecycleScope
@@ -13,28 +19,19 @@ import androidx.recyclerview.widget.RecyclerView
 import com.example.varfnik.R
 import com.example.varfnik.data.Database
 import com.example.varfnik.data.RouteCreate
-import com.yandex.mapkit.MapKitFactory
-import com.yandex.mapkit.geometry.Point
-import com.yandex.mapkit.map.CameraPosition
-import com.yandex.mapkit.map.MapObjectCollection
-import com.yandex.mapkit.mapview.MapView
-import com.yandex.runtime.image.ImageProvider
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.net.URL
-import org.json.JSONObject
 import kotlin.math.*
 
 class LogistActivity : AppCompatActivity() {
 
-    private lateinit var mapView: MapView
-    private lateinit var etStartPoint: EditText
-    private lateinit var etEndPoint: EditText
+    private lateinit var etStartPoint: AutoCompleteTextView
+    private lateinit var etEndPoint: AutoCompleteTextView
     private lateinit var etCargoWeight: EditText
     private lateinit var etRewardAmount: EditText
     private lateinit var btnCalculateRoute: Button
-    private lateinit var llRouteInfo: LinearLayout
+    private lateinit var btnBuildRoute: Button
+    private lateinit var btnSaveRoute: Button
+    private lateinit var llRouteInfo: View
     private lateinit var tvDistance: TextView
     private lateinit var tvDuration: TextView
     private lateinit var tvCargo: TextView
@@ -44,25 +41,28 @@ class LogistActivity : AppCompatActivity() {
     private lateinit var spinnerDrivers: Spinner
     private lateinit var btnAssignDriver: Button
     private lateinit var recyclerViewRoutes: RecyclerView
-    private lateinit var btnFullscreen: ImageButton
+    private lateinit var progressBar: ProgressBar
+    private lateinit var routesContainer: LinearLayout
     private lateinit var scrollView: ScrollView
 
-    private var startPoint: Point? = null
-    private var endPoint: Point? = null
+    private var startPoint: Pair<Double, Double>? = null
+    private var endPoint: Pair<Double, Double>? = null
     private var currentDistanceKm: Double = 0.0
     private var currentDurationMinutes: Int = 0
     private var currentCargoWeight: Double = 0.0
     private var currentRewardAmount: Double = 0.0
-    private var mapObjects: MapObjectCollection? = null
+    private var currentStartAddress: String = ""
+    private var currentEndAddress: String = ""
+    private var routeSaved = false
 
     private val userId by lazy { intent.getIntExtra("user_id", 0) }
     private val userName by lazy { intent.getStringExtra("user_name") ?: "Логист" }
 
     private var driversList = mutableListOf<DriverInfo>()
     private var selectedDriverId: Int? = null
-    private var isFullscreen = false
-    private var originalMapLayoutParams: ViewGroup.LayoutParams? = null
-    private var originalMapParent: ViewGroup? = null
+
+    private lateinit var startPlacesAdapter: PlacesAdapter
+    private lateinit var endPlacesAdapter: PlacesAdapter
 
     data class DriverInfo(
         val idDriver: Int,
@@ -72,13 +72,28 @@ class LogistActivity : AppCompatActivity() {
         val vehicleCapacity: Double
     )
 
+    data class RouteData(
+        val id: Int,
+        val name: String,
+        val startLat: Double,
+        val startLng: Double,
+        val endLat: Double,
+        val endLng: Double,
+        val startAddress: String,
+        val endAddress: String,
+        val distanceKm: Double,
+        val cargoWeight: Double,
+        val rewardAmount: Double,
+        val createdBy: String,
+        val createdAt: String?
+    )
+
+    companion object {
+        private const val TAG = "LogistActivity"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // Инициализация MapKit
-        MapKitFactory.setApiKey("e1802cd6-331f-4e1b-b434-41da6052a742")
-        MapKitFactory.initialize(this)
-
         setContentView(R.layout.activity_logist)
 
         val toolbar = findViewById<Toolbar>(R.id.toolbar)
@@ -86,22 +101,30 @@ class LogistActivity : AppCompatActivity() {
         supportActionBar?.title = "Логист: $userName"
 
         initViews()
-        setupMap()
+        setupAutocomplete()
         loadDrivers()
         loadCreatedRoutes()
 
         btnCalculateRoute.setOnClickListener { calculateRoute() }
+        btnBuildRoute.setOnClickListener { buildRouteInMaps() }
+        btnSaveRoute.setOnClickListener {
+            if (!routeSaved && startPoint != null && endPoint != null) {
+                showSaveDialog()
+            } else {
+                Toast.makeText(this, "Сначала рассчитайте маршрут", Toast.LENGTH_SHORT).show()
+            }
+        }
         btnAssignDriver.setOnClickListener { assignDriverToRoute() }
-        btnFullscreen.setOnClickListener { toggleFullscreen() }
     }
 
     private fun initViews() {
-        mapView = findViewById(R.id.mapView)
         etStartPoint = findViewById(R.id.etStartPoint)
         etEndPoint = findViewById(R.id.etEndPoint)
         etCargoWeight = findViewById(R.id.etCargoWeight)
         etRewardAmount = findViewById(R.id.etRewardAmount)
         btnCalculateRoute = findViewById(R.id.btnCalculateRoute)
+        btnBuildRoute = findViewById(R.id.btnBuildRoute)
+        btnSaveRoute = findViewById(R.id.btnSaveRoute)
         llRouteInfo = findViewById(R.id.llRouteInfo)
         tvDistance = findViewById(R.id.tvDistance)
         tvDuration = findViewById(R.id.tvDuration)
@@ -111,23 +134,59 @@ class LogistActivity : AppCompatActivity() {
         tvProfit = findViewById(R.id.tvProfit)
         spinnerDrivers = findViewById(R.id.spinnerDrivers)
         btnAssignDriver = findViewById(R.id.btnAssignDriver)
-        recyclerViewRoutes = findViewById(R.id.recyclerViewRoutes)
-        btnFullscreen = findViewById(R.id.btnFullscreen)
-        scrollView = findViewById(R.id.scrollView)
 
-        recyclerViewRoutes.layoutManager = LinearLayoutManager(this)
+        // Используем routesContainer вместо recyclerViewRoutes
+        routesContainer = findViewById(R.id.routesContainer)
+        scrollView = findViewById(R.id.scrollView)
+        progressBar = findViewById(R.id.progressBar)
+
+        // recyclerViewRoutes не используется, убираем его инициализацию
+        // Если нужно использовать RecyclerView, добавьте его в XML
+
+        btnBuildRoute.visibility = View.VISIBLE
+        btnSaveRoute.visibility = View.VISIBLE
     }
 
-    private fun setupMap() {
-        mapView.map.move(
-            CameraPosition(
-                Point(55.751244, 37.618423),
-                11.0f,
-                0.0f,
-                0.0f
-            )
-        )
-        mapObjects = mapView.map.mapObjects.addCollection()
+    private fun setupAutocomplete() {
+        startPlacesAdapter = PlacesAdapter(this)
+        endPlacesAdapter = PlacesAdapter(this)
+
+        etStartPoint.setAdapter(startPlacesAdapter)
+        etEndPoint.setAdapter(endPlacesAdapter)
+
+        etStartPoint.threshold = 1
+        etEndPoint.threshold = 1
+
+        etStartPoint.dropDownHeight = 400
+        etEndPoint.dropDownHeight = 400
+        etStartPoint.dropDownWidth = ViewGroup.LayoutParams.MATCH_PARENT
+        etEndPoint.dropDownWidth = ViewGroup.LayoutParams.MATCH_PARENT
+
+        etStartPoint.setOnItemClickListener { _, _, position, _ ->
+            val address = startPlacesAdapter.getItem(position)
+            if (!address.isNullOrEmpty()) {
+                val coords = startPlacesAdapter.getCoordinatesForAddress(address)
+                if (coords != null) {
+                    startPoint = coords
+                    currentStartAddress = address
+                    Toast.makeText(this, "Выбрано: $address", Toast.LENGTH_SHORT).show()
+                    Log.d(TAG, "Выбрана точка старта: $address, координаты: ${coords.first}, ${coords.second}")
+                }
+            }
+        }
+
+        etEndPoint.setOnItemClickListener { _, _, position, _ ->
+            val address = endPlacesAdapter.getItem(position)
+            if (!address.isNullOrEmpty()) {
+                val coords = endPlacesAdapter.getCoordinatesForAddress(address)
+                if (coords != null) {
+                    endPoint = coords
+                    currentEndAddress = address
+                    Toast.makeText(this, "Выбрано: $address", Toast.LENGTH_SHORT).show()
+                    Log.d(TAG, "Выбрана точка конца: $address, координаты: ${coords.first}, ${coords.second}")
+                }
+            }
+        }
     }
 
     private fun calculateRoute() {
@@ -153,80 +212,29 @@ class LogistActivity : AppCompatActivity() {
             return
         }
 
+        if (startPoint == null || endPoint == null) {
+            Toast.makeText(this, "Выберите адреса из выпадающего списка", Toast.LENGTH_SHORT).show()
+            return
+        }
+
         currentCargoWeight = cargoWeight
         currentRewardAmount = rewardAmount
-        mapObjects?.clear()
+        currentStartAddress = startAddress
+        currentEndAddress = endAddress
 
-        // Геокодирование через HTTP API
-        geocodeAddress(startAddress, true)
-        geocodeAddress(endAddress, false)
-    }
-
-    private fun geocodeAddress(address: String, isStart: Boolean) {
-        lifecycleScope.launch {
-            try {
-                val encodedAddress = java.net.URLEncoder.encode(address, "UTF-8")
-                val url = "https://geocode-maps.yandex.ru/1.x/?apikey=e1802cd6-331f-4e1b-b434-41da6052a742&geocode=$encodedAddress&format=json&results=1"
-
-                val result = withContext(Dispatchers.IO) {
-                    URL(url).readText()
-                }
-
-                val json = JSONObject(result)
-                val geoObject = json.getJSONObject("response")
-                    .getJSONObject("GeoObjectCollection")
-                    .getJSONArray("featureMember")
-                    .getJSONObject(0)
-                    .getJSONObject("GeoObject")
-
-                val posString = geoObject.getJSONObject("Point")
-                    .getString("pos")
-                    .split(" ")
-
-                val lon = posString[0].toDouble()
-                val lat = posString[1].toDouble()
-                val point = Point(lat, lon)
-
-                withContext(Dispatchers.Main) {
-                    if (isStart) {
-                        startPoint = point
-                        addMarker(point, true)
-                        Toast.makeText(this@LogistActivity, "Отправление найдено: $address", Toast.LENGTH_SHORT).show()
-                    } else {
-                        endPoint = point
-                        addMarker(point, false)
-                        Toast.makeText(this@LogistActivity, "Назначение найдено: $address", Toast.LENGTH_SHORT).show()
-                    }
-
-                    if (startPoint != null && endPoint != null) {
-                        calculateDistanceAndShow()
-                    }
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(this@LogistActivity, "Не найдено: $address", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
-
-    private fun addMarker(point: Point, isStart: Boolean) {
-        val iconRes = if (isStart) {
-            android.R.drawable.ic_menu_mylocation
-        } else {
-            android.R.drawable.ic_menu_compass
-        }
-        mapObjects?.addPlacemark(point, ImageProvider.fromResource(this, iconRes))
+        calculateDistanceAndShow()
     }
 
     private fun calculateDistanceAndShow() {
+        if (startPoint == null || endPoint == null) return
+
         val start = startPoint!!
         val end = endPoint!!
 
-        val lat1 = Math.toRadians(start.latitude)
-        val lon1 = Math.toRadians(start.longitude)
-        val lat2 = Math.toRadians(end.latitude)
-        val lon2 = Math.toRadians(end.longitude)
+        val lat1 = Math.toRadians(start.first)
+        val lon1 = Math.toRadians(start.second)
+        val lat2 = Math.toRadians(end.first)
+        val lon2 = Math.toRadians(end.second)
 
         val dlon = lon2 - lon1
         val dlat = lat2 - lat1
@@ -234,15 +242,15 @@ class LogistActivity : AppCompatActivity() {
         val c = 2 * asin(sqrt(a))
 
         currentDistanceKm = 6371.0 * c
-        currentDurationMinutes = (currentDistanceKm / 40.0 * 60.0).toInt()
+        val avgSpeed = 50.0
+        currentDurationMinutes = ((currentDistanceKm / avgSpeed) * 60 * 1.15).toInt()
 
         updateRouteInfo()
+        routeSaved = false
+        btnSaveRoute.isEnabled = true
+        btnSaveRoute.text = "💾 Сохранить маршрут"
 
-        val centerLat = (start.latitude + end.latitude) / 2
-        val centerLon = (start.longitude + end.longitude) / 2
-        mapView.map.move(CameraPosition(Point(centerLat, centerLon), 10.0f, 0.0f, 0.0f))
-
-        Toast.makeText(this, "Расстояние: ${String.format("%.1f", currentDistanceKm)} км", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Расстояние: ${String.format("%.1f", currentDistanceKm)} км\nВремя: ${formatTime(currentDurationMinutes)}", Toast.LENGTH_LONG).show()
     }
 
     private fun updateRouteInfo() {
@@ -251,15 +259,107 @@ class LogistActivity : AppCompatActivity() {
         val totalExpense = expensePerKm + expensePerTon
         val profit = currentRewardAmount - totalExpense
 
-        tvDistance.text = "📏 Расстояние: ${String.format("%.2f", currentDistanceKm)} км"
-        tvDuration.text = "⏱ Время: ${formatTime(currentDurationMinutes)}"
-        tvCargo.text = "⚖️ Тоннаж: ${currentCargoWeight} т"
-        tvReward.text = "💰 Сумма: ${String.format("%.0f", currentRewardAmount)} ₽"
-        tvExpense.text = "💸 Расходы: ${String.format("%.0f", totalExpense)} ₽"
-        tvProfit.text = "📈 Прибыль: ${String.format("%.0f", profit)} ₽"
+        tvDistance.text = "Расстояние: ${String.format("%.2f", currentDistanceKm)} км"
+        tvDuration.text = "Время: ${formatTime(currentDurationMinutes)}"
+        tvCargo.text = "Тоннаж: ${currentCargoWeight} т"
+        tvReward.text = "Сумма: ${String.format("%.0f", currentRewardAmount)} ₽"
+        tvExpense.text = "Расходы: ${String.format("%.0f", totalExpense)} ₽"
+        tvProfit.text = "Прибыль: ${String.format("%.0f", profit)} ₽"
 
         tvProfit.setTextColor(if (profit < 0) Color.RED else Color.parseColor("#2E7D32"))
         llRouteInfo.visibility = View.VISIBLE
+    }
+
+    private fun buildRouteInMaps() {
+        if (startPoint == null || endPoint == null) {
+            Toast.makeText(this, "Сначала выберите точки маршрута", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val start = startPoint!!
+        val end = endPoint!!
+
+        val uri = Uri.parse(
+            "http://maps.google.com/maps?saddr=${start.first},${start.second}&daddr=${end.first},${end.second}"
+        )
+        val intent = Intent(Intent.ACTION_VIEW, uri)
+        intent.setPackage("com.google.android.apps.maps")
+
+        try {
+            startActivity(intent)
+            Toast.makeText(this, "🗺️ Открываю маршрут в Google Maps", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            val webIntent = Intent(Intent.ACTION_VIEW, uri)
+            startActivity(webIntent)
+            Toast.makeText(this, "🌐 Открываю в браузере", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showSaveDialog() {
+        val builder = AlertDialog.Builder(this)
+        builder.setTitle("💾 Сохранить маршрут")
+
+        val inputName = EditText(this).apply {
+            hint = "Название маршрута"
+            setText("$currentStartAddress → $currentEndAddress")
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(50, 20, 50, 20)
+            addView(inputName)
+        }
+
+        builder.setView(container)
+
+        builder.setPositiveButton("Сохранить") { dialog, _ ->
+            val routeName = inputName.text.toString().ifEmpty { "Маршрут ${System.currentTimeMillis()}" }
+            saveRouteToDatabase(routeName)
+            dialog.dismiss()
+        }
+
+        builder.setNegativeButton("Отмена", null)
+        builder.show()
+    }
+
+    private fun saveRouteToDatabase(routeName: String) {
+        progressBar.visibility = View.VISIBLE
+
+        lifecycleScope.launch {
+            try {
+                val route = RouteCreate(
+                    startLat = startPoint?.first ?: 0.0,
+                    startLng = startPoint?.second ?: 0.0,
+                    startAddress = currentStartAddress,
+                    endLat = endPoint?.first ?: 0.0,
+                    endLng = endPoint?.second ?: 0.0,
+                    endAddress = currentEndAddress,
+                    distanceKm = currentDistanceKm,
+                    durationMinutes = currentDurationMinutes,
+                    cargoWeight = currentCargoWeight,
+                    cargoDescription = "Груз: $currentCargoWeight т",
+                    createdBy = userId,
+                    rewardAmount = currentRewardAmount,
+                    assignedDriver = null
+                )
+
+                val success = Database.createRoute(route)
+                if (success) {
+                    routeSaved = true
+                    btnSaveRoute.text = "✅ Сохранено"
+                    btnSaveRoute.isEnabled = false
+                    Toast.makeText(this@LogistActivity, "✅ Маршрут сохранён!", Toast.LENGTH_SHORT).show()
+                    loadCreatedRoutes()
+                } else {
+                    Toast.makeText(this@LogistActivity, "❌ Ошибка сохранения маршрута", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(this@LogistActivity, "❌ Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
+                Log.e(TAG, "Ошибка сохранения: ${e.message}")
+            } finally {
+                progressBar.visibility = View.GONE
+            }
+        }
     }
 
     private fun loadDrivers() {
@@ -301,7 +401,7 @@ class LogistActivity : AppCompatActivity() {
                     btnAssignDriver.isEnabled = true
                 }
             } catch (e: Exception) {
-                Toast.makeText(this@LogistActivity, "Ошибка загрузки водителей", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@LogistActivity, "Ошибка загрузки водителей: ${e.message}", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -317,39 +417,41 @@ class LogistActivity : AppCompatActivity() {
             return
         }
 
-        val startAddress = etStartPoint.text.toString().trim()
-        val endAddress = etEndPoint.text.toString().trim()
-        val cargoWeight = etCargoWeight.text.toString().toDoubleOrNull() ?: 0.0
-        val rewardAmount = etRewardAmount.text.toString().toDoubleOrNull() ?: 0.0
+        progressBar.visibility = View.VISIBLE
+        btnAssignDriver.isEnabled = false
 
         lifecycleScope.launch {
             try {
                 val route = RouteCreate(
-                    startLat = startPoint?.latitude ?: 0.0,
-                    startLng = startPoint?.longitude ?: 0.0,
-                    startAddress = startAddress,
-                    endLat = endPoint?.latitude ?: 0.0,
-                    endLng = endPoint?.longitude ?: 0.0,
-                    endAddress = endAddress,
+                    startLat = startPoint?.first ?: 0.0,
+                    startLng = startPoint?.second ?: 0.0,
+                    startAddress = currentStartAddress,
+                    endLat = endPoint?.first ?: 0.0,
+                    endLng = endPoint?.second ?: 0.0,
+                    endAddress = currentEndAddress,
                     distanceKm = currentDistanceKm,
                     durationMinutes = currentDurationMinutes,
-                    cargoWeight = cargoWeight,
-                    cargoDescription = "Груз: $cargoWeight т",
+                    cargoWeight = currentCargoWeight,
+                    cargoDescription = "Груз: $currentCargoWeight т",
                     createdBy = userId,
-                    rewardAmount = rewardAmount,
+                    rewardAmount = currentRewardAmount,
                     assignedDriver = selectedDriverId!!
                 )
 
                 val success = Database.createRouteWithDriver(route)
                 if (success) {
-                    Toast.makeText(this@LogistActivity, "Маршрут назначен!", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this@LogistActivity, "Маршрут назначен водителю!", Toast.LENGTH_LONG).show()
                     clearForm()
                     loadCreatedRoutes()
+                    loadDrivers()
                 } else {
-                    Toast.makeText(this@LogistActivity, "Ошибка", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@LogistActivity, "Ошибка назначения маршрута", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 Toast.makeText(this@LogistActivity, "Ошибка: ${e.message}", Toast.LENGTH_SHORT).show()
+            } finally {
+                progressBar.visibility = View.GONE
+                btnAssignDriver.isEnabled = true
             }
         }
     }
@@ -358,10 +460,108 @@ class LogistActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val routes = Database.getRoutesByLogist(userId)
-                recyclerViewRoutes.adapter = RouteAdapter(routes, isLogistView = true)
+                displayRoutes(routes)
             } catch (e: Exception) {
-                // Игнор
+                Log.e(TAG, "Ошибка загрузки маршрутов: ${e.message}")
             }
+        }
+    }
+
+    private fun displayRoutes(routes: List<com.example.varfnik.data.Route>) {
+        routesContainer.removeAllViews()
+
+        if (routes.isEmpty()) {
+            val tvNoRoutes = TextView(this).apply {
+                text = "📭 Нет сохранённых маршрутов"
+                textSize = 16f
+                setPadding(0, 40, 0, 40)
+                gravity = android.view.Gravity.CENTER
+            }
+            routesContainer.addView(tvNoRoutes)
+            return
+        }
+
+        val tvTitle = TextView(this).apply {
+            text = "📋 Мои маршруты (${routes.size})"
+            textSize = 18f
+            setPadding(0, 20, 0, 10)
+            setTextColor(Color.BLACK)
+        }
+        routesContainer.addView(tvTitle)
+
+        routes.forEach { route ->
+            val routeCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(android.R.drawable.dialog_frame)
+                setPadding(30, 20, 30, 20)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 10 }
+            }
+
+            val expense = route.distanceKm * 30.0 + route.cargoWeight * 500.0
+            val profit = route.rewardAmount - expense
+
+            val tvRouteName = TextView(this).apply {
+                text = "🛤️ ${route.startAddress} → ${route.endAddress}"
+                textSize = 16f
+                setTextColor(Color.BLACK)
+            }
+
+            val tvRouteInfo = TextView(this).apply {
+                text = "📍 Расстояние: ${String.format("%.1f", route.distanceKm)} км\n" +
+                        "💰 Прибыль: ${String.format("%.0f", profit)} ₽\n" +
+                        "📦 Груз: ${route.cargoWeight} т\n" +
+                        "💵 Награда: ${String.format("%.0f", route.rewardAmount)} ₽\n" +
+                        "📊 Статус: ${getStatusText(route.status)}"
+                textSize = 12f
+                setTextColor(Color.DKGRAY)
+            }
+
+            val btnOpenRoute = Button(this).apply {
+                text = "🗺️ Открыть маршрут"
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = 10 }
+                setOnClickListener {
+                    openRouteInMaps(route)
+                }
+            }
+
+            routeCard.addView(tvRouteName)
+            routeCard.addView(tvRouteInfo)
+            routeCard.addView(btnOpenRoute)
+
+            routesContainer.addView(routeCard)
+        }
+    }
+
+    private fun getStatusText(status: String): String {
+        return when (status) {
+            "assigned" -> "✅ Назначен"
+            "pending" -> "⏳ Ожидает"
+            "in_progress" -> "🚚 В пути"
+            "completed" -> "🏁 Завершен"
+            else -> "📋 $status"
+        }
+    }
+
+    private fun openRouteInMaps(route: com.example.varfnik.data.Route) {
+        val uri = Uri.parse(
+            "http://maps.google.com/maps?saddr=${route.startLat},${route.startLng}&daddr=${route.endLat},${route.endLng}"
+        )
+        val intent = Intent(Intent.ACTION_VIEW, uri)
+        intent.setPackage("com.google.android.apps.maps")
+
+        try {
+            startActivity(intent)
+            Toast.makeText(this, "🗺️ Открываю маршрут", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            val webIntent = Intent(Intent.ACTION_VIEW, uri)
+            startActivity(webIntent)
+            Toast.makeText(this, "🌐 Открываю в браузере", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -371,56 +571,18 @@ class LogistActivity : AppCompatActivity() {
         etCargoWeight.text.clear()
         etRewardAmount.text.clear()
         llRouteInfo.visibility = View.GONE
-        mapObjects?.clear()
         currentDistanceKm = 0.0
+        currentDurationMinutes = 0
         startPoint = null
         endPoint = null
+        routeSaved = false
+        btnSaveRoute.text = "💾 Сохранить маршрут"
+        btnSaveRoute.isEnabled = true
     }
 
     private fun formatTime(minutes: Int): String {
         val hours = minutes / 60
         val mins = minutes % 60
         return if (hours > 0) "$hours ч $mins мин" else "$mins мин"
-    }
-
-    private fun toggleFullscreen() {
-        val container = mapView.parent as? ViewGroup ?: return
-
-        if (isFullscreen) {
-            (mapView.parent as? ViewGroup)?.removeView(mapView)
-            originalMapParent?.addView(mapView, originalMapLayoutParams)
-            supportActionBar?.show()
-            scrollView.visibility = View.VISIBLE
-            btnFullscreen.setImageResource(android.R.drawable.ic_menu_crop)
-        } else {
-            originalMapParent = container
-            originalMapLayoutParams = mapView.layoutParams
-            (mapView.parent as? ViewGroup)?.removeView(mapView)
-            val rootView = window.decorView.findViewById<ViewGroup>(android.R.id.content)
-            rootView.addView(mapView, ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            ))
-            supportActionBar?.hide()
-            scrollView.visibility = View.GONE
-            btnFullscreen.setImageResource(android.R.drawable.ic_menu_revert)
-        }
-        isFullscreen = !isFullscreen
-    }
-
-    override fun onStart() {
-        super.onStart()
-        MapKitFactory.getInstance().onStart()
-        mapView.onStart()
-    }
-
-    override fun onStop() {
-        mapView.onStop()
-        MapKitFactory.getInstance().onStop()
-        super.onStop()
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
     }
 }
