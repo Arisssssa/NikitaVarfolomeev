@@ -151,27 +151,7 @@ object Database {
         return@withContext false
     }
 
-    suspend fun isEmailExists(email: String): Boolean = withContext(Dispatchers.IO) {
-        var connection: Connection? = null
-        var preparedStatement: PreparedStatement? = null
 
-        try {
-            connection = getConnection()
-            val sql = "SELECT COUNT(*) FROM users WHERE email = ?"
-            preparedStatement = connection.prepareStatement(sql)
-            preparedStatement.setString(1, email)
-            val resultSet = preparedStatement.executeQuery()
-            if (resultSet.next()) {
-                return@withContext resultSet.getInt(1) > 0
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        } finally {
-            preparedStatement?.close()
-            connection?.close()
-        }
-        return@withContext false
-    }
 
     suspend fun registerUser(
         login: String,
@@ -1490,6 +1470,77 @@ object Database {
             connection?.close()
         }
         return@withContext ReportData(0, 0, 0, 0, 0.0, 0, 0.0, 0.0, emptyList())
+    }
+
+
+    // Проверка существования email (уже есть, но проверь)
+    suspend fun isEmailExists(email: String): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+            val sql = "SELECT COUNT(*) FROM users WHERE email = ?"
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setString(1, email)
+            val resultSet = preparedStatement.executeQuery()
+            if (resultSet.next()) {
+                return@withContext resultSet.getInt(1) > 0
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext false
+    }
+
+    // Обновление пароля по email
+    suspend fun updatePasswordByEmail(email: String, newPassword: String): Boolean = withContext(Dispatchers.IO) {
+        var connection: Connection? = null
+        var preparedStatement: PreparedStatement? = null
+
+        try {
+            connection = getConnection()
+
+            // Находим id_auth через users
+            val getIdSql = """
+            SELECT a.id_auth 
+            FROM auth a 
+            JOIN users u ON a.id_auth = u.id_auth 
+            WHERE u.email = ?
+        """
+            val getIdStmt = connection.prepareStatement(getIdSql)
+            getIdStmt.setString(1, email)
+            val rs = getIdStmt.executeQuery()
+
+            var idAuth = 0
+            if (rs.next()) {
+                idAuth = rs.getInt("id_auth")
+            }
+            rs.close()
+            getIdStmt.close()
+
+            if (idAuth == 0) {
+                return@withContext false
+            }
+
+            // Обновляем пароль
+            val sql = "UPDATE auth SET password = ? WHERE id_auth = ?"
+            preparedStatement = connection.prepareStatement(sql)
+            preparedStatement.setString(1, newPassword)
+            preparedStatement.setInt(2, idAuth)
+
+            val result = preparedStatement.executeUpdate()
+            return@withContext result > 0
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            preparedStatement?.close()
+            connection?.close()
+        }
+        return@withContext false
     }
 
     // ==================== DATA CLASSES ====================
